@@ -13,6 +13,7 @@ dependencies = [
   "httpx>=0.27.0",
   "pyarrow>=17.0.0",
   "polars>=1.9.0",
+  "tzdata>=2024.1",
   "vortex-data>=0.40.0",
 ]
 
