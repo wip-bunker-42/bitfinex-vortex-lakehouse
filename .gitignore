@@ -1,0 +1,15 @@
+.venv/
+.superpowers/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+staging/
+checkpoints/
+work/
+dist/
+build/
+*.egg-info/
+*.vortex
+*.parquet
+!tests/fixtures/*.parquet
