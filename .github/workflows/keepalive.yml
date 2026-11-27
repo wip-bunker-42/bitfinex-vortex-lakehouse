@@ -1,0 +1,30 @@
+name: Keepalive Watchdog
+
+on:
+  schedule:
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refresh activity if repo idle >= 45 days
+        run: |
+          LAST_TS=$(git log -1 --format=%ct)
+          NOW_TS=$(date -u +%s)
+          AGE_DAYS=$(( (NOW_TS - LAST_TS) / 86400 ))
+          echo "Days since last commit: $AGE_DAYS"
+          if [ "$AGE_DAYS" -ge 45 ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > state/keepalive.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state/keepalive.txt
+            git commit -m "chore: keepalive commit to prevent 60-day schedule disable [skip ci]"
+            git push
+          fi

@@ -9,10 +9,10 @@ from bfx_lakehouse.catalog import RATE_LIMITS
 from bfx_lakehouse.discovery import DAY_MS, SeriesDiscovery
 
 DEFAULT_SLICE_DAYS: dict[str, int] = {
-    "liquidations": 14,
-    "stats1": 45,
-    "funding_stats": 90,
-    "candles": 180,
+    "liquidations": 30,
+    "stats1": 180,
+    "funding_stats": 365,
+    "candles": 365,
 }
 
 BUCKET_PRIORITY: dict[str, int] = {

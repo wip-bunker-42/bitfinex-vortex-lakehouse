@@ -27,6 +27,7 @@ from bfx_lakehouse.catalog import (
     symbol_to_slug,
 )
 from bfx_lakehouse.checkpoint import (
+    download_checkpoint_assets,
     ensure_checkpoint_release,
     list_checkpoint_assets,
     read_completed_chunk_metadata,
@@ -160,7 +161,9 @@ def _run_worker_loop(
                 rows, overflow = _fetch_chunk_rows(client, chunk)
                 pq_path, meta_path = write_raw_chunk_parquet(chunk, rows, out_dir, overflow)
                 if release_repo:
-                    upload_checkpoint_files(release_repo, release_tag, [pq_path, meta_path])
+                    upload_checkpoint_files(
+                        release_repo, release_tag, [pq_path, meta_path], chunk_id=chunk.chunk_id
+                    )
                 if lock:
                     with lock:
                         done.add(chunk.chunk_id)
@@ -383,16 +386,18 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                     try:
                         download_kernel_output(kref, k_out)
                         metas = read_completed_chunk_metadata(k_out)
-                        to_upload: list[Path] = []
+                        uploaded_cids: list[str] = []
                         for cid, meta in metas.items():
                             pq_f = k_out / f"{cid}.parquet"
                             meta_f = k_out / f"{cid}.meta.json"
                             if pq_f.exists() and sha256_file(pq_f) == meta["sha256"]:
-                                to_upload.extend([pq_f, meta_f])
-                        if to_upload:
-                            upload_checkpoint_files(args.repo, args.release_tag, to_upload)
+                                upload_checkpoint_files(
+                                    args.repo, args.release_tag, [pq_f, meta_f], chunk_id=cid
+                                )
+                                uploaded_cids.append(cid)
+                        if uploaded_cids:
                             with lock:
-                                completed_ids.update(metas.keys())
+                                completed_ids.update(uploaded_cids)
                     except Exception:
                         pass
                     with lock:
@@ -485,6 +490,8 @@ def _load_series_rows_from_chunks(
 
 def cmd_build_lakehouse(args: argparse.Namespace) -> None:
     raw_dir = Path(args.raw_dir)
+    if args.download_repo:
+        download_checkpoint_assets(args.download_repo, args.release_tag, raw_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     end_ms = parse_utc_to_ms(args.end_utc) if args.end_utc else floor_completed_minute_ms()
@@ -618,6 +625,32 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
         if errs:
             raise RuntimeError("Pre-publish zero-loss check failed:\n" + "\n".join(errs))
 
+    if args.publish_kaggle:
+        ds_ref = f"{args.kaggle_owner}/{args.kaggle_slug}"
+        create_new = not dataset_exists(ds_ref)
+        publish_dataset_version(
+            out_dir,
+            message=f"Publish {args.version_label} through {end_ms}",
+            create_if_missing=create_new,
+        )
+        if args.state_dir:
+            sdir = Path(args.state_dir)
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            (sdir / "sync_state.json").write_text(
+                json.dumps(
+                    {
+                        "last_successful_sync_ms": end_ms,
+                        "last_successful_sync_utc": dt.datetime.fromtimestamp(
+                            end_ms / 1000, dt.UTC
+                        ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "last_version_label": args.version_label,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
 
 def _splice_year_tables(
     existing_path: Path,
@@ -658,6 +691,9 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     prev_manifest_path = Path(args.prev_manifest)
     sync_state = json.loads(state_path.read_text(encoding="utf-8"))
     prev_manifest = json.loads(prev_manifest_path.read_text(encoding="utf-8"))
+    if not prev_manifest.get("files"):
+        print("Baseline manifest is empty; run initial backfill before incremental sync.")
+        return
 
     now_ms = floor_completed_minute_ms()
     last_sync_ms = int(sync_state.get("last_successful_sync_ms") or 0)
@@ -943,6 +979,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     bl = sub.add_parser("build-lakehouse")
     bl.add_argument("--raw-dir", required=True)
+    bl.add_argument("--download-repo", default=None)
+    bl.add_argument("--release-tag", default="checkpoints-v1")
     bl.add_argument("--discovery-json", required=True)
     bl.add_argument("--futures-json", required=True)
     bl.add_argument("--out-dir", required=True)
@@ -951,6 +989,8 @@ def build_parser() -> argparse.ArgumentParser:
     bl.add_argument("--kaggle-owner", default=DEFAULT_DATASET_OWNER)
     bl.add_argument("--kaggle-slug", default=DEFAULT_DATASET_SLUG)
     bl.add_argument("--prev-manifest", default=None)
+    bl.add_argument("--publish-kaggle", action="store_true")
+    bl.add_argument("--state-dir", default=None)
     bl.set_defaults(func=cmd_build_lakehouse)
 
     inc = sub.add_parser("incremental-sync")

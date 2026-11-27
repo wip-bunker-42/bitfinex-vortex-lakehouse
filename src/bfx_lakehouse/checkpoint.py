@@ -108,50 +108,92 @@ def _run_gh(args: list[str]) -> str:
     return proc.stdout
 
 
+CHECKPOINT_SHARDS = 4
+
+
+def checkpoint_shard_tag(base_tag: str, chunk_id: str) -> str:
+    """Distribute chunk assets across shard releases to stay well under GitHub's 1,000-asset cap."""
+    shard = int(hashlib.sha1(chunk_id.encode()).hexdigest(), 16) % CHECKPOINT_SHARDS
+    return f"{base_tag}-{shard}"
+
+
+def all_checkpoint_tags(base_tag: str) -> list[str]:
+    """Return base tag plus all chunk shard release tags."""
+    return [base_tag, *(f"{base_tag}-{i}" for i in range(CHECKPOINT_SHARDS))]
+
+
 def ensure_checkpoint_release(repo: str, tag: str = "checkpoints-v1") -> None:
-    """Create prerelease tag if missing on GitHub."""
-    check = subprocess.run(
-        ["gh", "release", "view", tag, "-R", repo],
-        capture_output=True,
-        text=True,
-    )
-    if check.returncode != 0:
-        _run_gh(
-            [
-                "release",
-                "create",
-                tag,
-                "-R",
-                repo,
-                "--prerelease",
-                "--title",
-                tag,
-                "--notes",
-                "Rolling backfill raw chunk checkpoints",
-            ]
+    """Create base and shard prerelease tags if missing on GitHub."""
+    for rel_tag in all_checkpoint_tags(tag):
+        check = subprocess.run(
+            ["gh", "release", "view", rel_tag, "-R", repo],
+            capture_output=True,
+            text=True,
         )
+        if check.returncode != 0:
+            _run_gh(
+                [
+                    "release",
+                    "create",
+                    rel_tag,
+                    "-R",
+                    repo,
+                    "--prerelease",
+                    "--title",
+                    rel_tag,
+                    "--notes",
+                    "Rolling backfill raw chunk checkpoints",
+                ]
+            )
 
 
 def list_checkpoint_assets(repo: str, tag: str = "checkpoints-v1") -> set[str]:
-    """List asset names currently attached to the checkpoint GitHub Release."""
-    out = _run_gh(["release", "view", tag, "-R", repo, "--json", "assets", "-q", ".assets[].name"])
-    return {line.strip() for line in out.splitlines() if line.strip()}
+    """List all asset names across base + shard releases using paginated GitHub API."""
+    names: set[str] = set()
+    for rel_tag in all_checkpoint_tags(tag):
+        id_proc = subprocess.run(
+            ["gh", "api", f"repos/{repo}/releases/tags/{rel_tag}", "--jq", ".id"],
+            capture_output=True,
+            text=True,
+        )
+        rel_id = id_proc.stdout.strip()
+        if id_proc.returncode != 0 or not rel_id:
+            continue
+        proc = subprocess.run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{repo}/releases/{rel_id}/assets?per_page=100",
+                "--jq",
+                ".[].name",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            names.update(line.strip() for line in proc.stdout.splitlines() if line.strip())
+    return names
 
 
-def upload_checkpoint_files(repo: str, tag: str, files: list[Path]) -> None:
-    """Upload completed chunk Parquet + metadata files to GitHub Release."""
+def upload_checkpoint_files(
+    repo: str, tag: str, files: list[Path], chunk_id: str | None = None
+) -> None:
+    """Upload completed chunk Parquet + metadata files to the appropriate GitHub Release."""
     if not files:
         return
-    _run_gh(["release", "upload", tag, "-R", repo, "--clobber", *(str(f) for f in files)])
+    target_tag = checkpoint_shard_tag(tag, chunk_id) if chunk_id else tag
+    _run_gh(["release", "upload", target_tag, "-R", repo, "--clobber", *(str(f) for f in files)])
 
 
 def download_checkpoint_assets(
     repo: str, tag: str, dest_dir: Path, pattern: str | None = None
 ) -> list[Path]:
-    """Download checkpoint assets from GitHub Release into dest_dir."""
+    """Download checkpoint assets across base + shard releases into dest_dir."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    cmd = ["release", "download", tag, "-R", repo, "-D", str(dest_dir), "--clobber"]
-    if pattern:
-        cmd.extend(["-p", pattern])
-    _run_gh(cmd)
+    for rel_tag in all_checkpoint_tags(tag):
+        cmd = ["release", "download", rel_tag, "-R", repo, "-D", str(dest_dir), "--clobber"]
+        if pattern:
+            cmd.extend(["-p", pattern])
+        subprocess.run(["gh", *cmd], capture_output=True, text=True)
     return sorted(dest_dir.iterdir())

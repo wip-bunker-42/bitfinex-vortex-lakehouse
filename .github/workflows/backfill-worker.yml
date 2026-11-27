@@ -1,0 +1,47 @@
+name: Backfill Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      chunk_ids:
+        description: "Comma-separated chunk IDs assigned to this runner"
+        required: true
+      release_tag:
+        description: "Checkpoint release base tag"
+        required: false
+        default: "checkpoints-v1"
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Download task manifest and execute worker batch
+        run: |
+          mkdir -p work/out
+          gh release download "${{ inputs.release_tag }}" -R "${{ github.repository }}" -p "tasks_manifest.json" -D work --clobber
+          bfx-lakehouse run-worker \
+            --manifest work/tasks_manifest.json \
+            --out-dir work/out \
+            --chunk-ids "${{ inputs.chunk_ids }}" \
+            --release-repo "${{ github.repository }}" \
+            --release-tag "${{ inputs.release_tag }}" \
+            --max-minutes 35
+          cat work/out/worker_result.json
