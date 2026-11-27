@@ -26,7 +26,7 @@ def write_vortex_compact(table: pa.Table, path: Path) -> Path:
 def read_vortex_table(path: Path, columns: list[str] | None = None) -> pa.Table:
     """Read a Vortex file back into an Arrow Table."""
     vf = vx.open(str(path))
-    reader = vf.to_arrow(columns=columns) if columns is not None else vf.to_arrow()
+    reader = vf.to_arrow(projection=columns) if columns is not None else vf.to_arrow()
     return reader.read_all()
 
 

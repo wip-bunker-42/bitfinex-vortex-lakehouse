@@ -40,6 +40,7 @@ def clean_candles_1m(
     end_ms_inclusive: int,
     alive_set: set[int],
     coverage_intervals: list[tuple[int, int]],
+    seed_prev_close: float | None = None,
 ) -> CleanResult:
     """Clean Bitfinex [MTS, OPEN, CLOSE, HIGH, LOW, VOLUME] into canonical 1m OHLCV grid."""
     anomalies = {"ohlc_clamped": 0, "negative_volume": 0, "non_finite_skipped": 0}
@@ -93,7 +94,7 @@ def clean_candles_1m(
     status_col: list[int] = []
     filled_col: list[bool] = []
 
-    prev_close: float | None = None
+    prev_close: float | None = seed_prev_close
     for ts in range(grid_start, grid_end + 1, MINUTE_MS):
         ts_col.append(ts)
         obs = obs_map.get(ts)
@@ -210,6 +211,7 @@ def _build_dual_stats1_columns(
     end_ms_inclusive: int,
     left_coverage: list[tuple[int, int]],
     right_coverage: list[tuple[int, int]],
+    start_ms: int | None = None,
 ) -> tuple[
     list[int],
     list[float | None],
@@ -221,14 +223,17 @@ def _build_dual_stats1_columns(
     anomalies = {"non_finite_skipped": 0}
     left_obs = _dedup_stats1_rows(left_rows, anomalies)
     right_obs = _dedup_stats1_rows(right_rows, anomalies)
-    if not left_obs and not right_obs:
+    if not left_obs and not right_obs and start_ms is None:
         return [], [], [], [], [], anomalies
 
     candidates = []
-    if left_obs:
-        candidates.append(min(left_obs))
-    if right_obs:
-        candidates.append(min(right_obs))
+    if start_ms is not None:
+        candidates.append(_align_minute(start_ms))
+    else:
+        if left_obs:
+            candidates.append(min(left_obs))
+        if right_obs:
+            candidates.append(min(right_obs))
     grid_start = min(candidates)
     grid_end = _align_minute(end_ms_inclusive)
     if grid_end < grid_start:
@@ -269,10 +274,11 @@ def clean_positions_1m(
     end_ms_inclusive: int,
     long_coverage: list[tuple[int, int]],
     short_coverage: list[tuple[int, int]],
+    start_ms: int | None = None,
 ) -> CleanResult:
     """Join margin long/short pos.size preserving independent per-side status columns."""
     ts_col, l_vals, r_vals, l_stats, r_stats, anomalies = _build_dual_stats1_columns(
-        long_rows, short_rows, end_ms_inclusive, long_coverage, short_coverage
+        long_rows, short_rows, end_ms_inclusive, long_coverage, short_coverage, start_ms=start_ms
     )
     ratios = [
         (lv / rv) if (lv is not None and rv is not None and rv != 0.0) else None
@@ -308,10 +314,16 @@ def clean_funding_metrics_1m(
     end_ms_inclusive: int,
     funding_coverage: list[tuple[int, int]],
     credits_coverage: list[tuple[int, int]],
+    start_ms: int | None = None,
 ) -> CleanResult:
     """Join funding.size & credits.size preserving independent per-stream status columns."""
     ts_col, f_vals, c_vals, f_stats, c_stats, anomalies = _build_dual_stats1_columns(
-        funding_rows, credits_rows, end_ms_inclusive, funding_coverage, credits_coverage
+        funding_rows,
+        credits_rows,
+        end_ms_inclusive,
+        funding_coverage,
+        credits_coverage,
+        start_ms=start_ms,
     )
     ratios = [
         (cv / fv) if (fv is not None and cv is not None and fv > 0.0) else None
@@ -345,6 +357,7 @@ def clean_funding_stats_1h(
     raw_rows: list[list],
     end_ms_inclusive: int,
     coverage_intervals: list[tuple[int, int]],
+    start_ms: int | None = None,
 ) -> CleanResult:
     """Clean hourly :05:00 UTC funding/stats snapshots onto dense hourly grid (no ffill)."""
     anomalies = {"funding_stats_off_slot": 0, "non_finite_skipped": 0}
@@ -387,10 +400,15 @@ def clean_funding_stats_1h(
             ("row_status", pa.int8()),
         ]
     )
-    if not slot_obs:
+    if not slot_obs and start_ms is None:
         return CleanResult(pa.Table.from_pylist([], schema=schema), anomalies)
 
-    grid_start = min(slot_obs)
+    if start_ms is not None:
+        # First :05:00 slot >= start_ms
+        rem = (start_ms - FIVE_MIN_MS) % HOUR_MS
+        grid_start = start_ms if rem == 0 else start_ms + (HOUR_MS - rem)
+    else:
+        grid_start = min(slot_obs)
     grid_end = ((end_ms_inclusive - FIVE_MIN_MS) // HOUR_MS) * HOUR_MS + FIVE_MIN_MS
     if grid_end < grid_start:
         return CleanResult(pa.Table.from_pylist([], schema=schema), anomalies)
