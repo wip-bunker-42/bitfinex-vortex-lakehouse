@@ -189,8 +189,6 @@ def clean_pair_credits_1m(
             val_col.append(val)
             status_col.append(STATUS_OBSERVED)
         else:
-            # Even if coverage_intervals doesn't cover ts, skipped stats1 ticks are missing_source.
-            _ = is_minute_covered(ts, coverage_intervals)
             val_col.append(None)
             status_col.append(STATUS_MISSING_SOURCE)
 
@@ -253,7 +251,6 @@ def _build_dual_stats1_columns(
             l_vals.append(lv)
             l_stats.append(STATUS_OBSERVED)
         else:
-            _ = is_minute_covered(ts, left_coverage)
             l_vals.append(None)
             l_stats.append(STATUS_MISSING_SOURCE)
 
@@ -261,7 +258,6 @@ def _build_dual_stats1_columns(
             r_vals.append(rv)
             r_stats.append(STATUS_OBSERVED)
         else:
-            _ = is_minute_covered(ts, right_coverage)
             r_vals.append(None)
             r_stats.append(STATUS_MISSING_SOURCE)
 
@@ -447,7 +443,6 @@ def clean_funding_stats_1h(
             f_below_col.append(fbelow)
             status_col.append(STATUS_OBSERVED)
         else:
-            _ = is_minute_covered(slot, coverage_intervals)
             src_col.append(None)
             frr_raw_col.append(None)
             frr_daily_col.append(None)

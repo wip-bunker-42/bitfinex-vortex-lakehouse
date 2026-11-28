@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 
 CHUNKS_JSON = "__CHUNKS_JSON__"
 BASE_URL = "https://api-pub.bitfinex.com"
+MAX_RUNTIME_SECONDS = 25 * 60
 RATES_PER_MIN = {
     "candles": 26.0,
     "stats1": 12.0,
@@ -225,36 +226,50 @@ def _write_chunk(chunk: dict, rows: list[list], overflow: int, out_dir: Path) ->
 
 
 def main() -> None:
-    chunks = json.loads(CHUNKS_JSON) if CHUNKS_JSON != "__CHUNKS_JSON__" else []
+    chunks = [] if CHUNKS_JSON.startswith("__CHUNKS") else json.loads(CHUNKS_JSON)
     out_dir = Path(".")
     sess = PacedSession()
     completed: list[str] = []
     outcome = "done"
+    started = time.monotonic()
 
     pending = list(chunks)
-    while pending:
-        # Pick first chunk whose pacing group is not blocked
-        picked_idx = next(
-            (i for i, c in enumerate(pending) if _group(c["bucket"]) not in sess.blocked_groups),
-            None,
+    try:
+        while pending:
+            if (time.monotonic() - started) >= MAX_RUNTIME_SECONDS:
+                outcome = "time_limit"
+                break
+            # Pick first chunk whose pacing group is not blocked
+            picked_idx = next(
+                (
+                    i
+                    for i, c in enumerate(pending)
+                    if _group(c["bucket"]) not in sess.blocked_groups
+                ),
+                None,
+            )
+            if picked_idx is None:
+                outcome = "rotate_ip"
+                break
+            chunk = pending.pop(picked_idx)
+            try:
+                rows, overflow = _fetch_chunk(sess, chunk)
+                _write_chunk(chunk, rows, overflow, out_dir)
+                completed.append(chunk["chunk_id"])
+            except BucketBlocked:
+                pending.insert(0, chunk)
+                continue
+            except RotateIP:
+                outcome = "rotate_ip"
+                break
+    except Exception:
+        outcome = "error"
+        raise
+    finally:
+        summary = {"outcome": outcome, "completed": completed, "remaining": len(pending)}
+        (out_dir / "worker_summary.json").write_text(
+            json.dumps(summary, indent=2), encoding="utf-8"
         )
-        if picked_idx is None:
-            outcome = "rotate_ip"
-            break
-        chunk = pending.pop(picked_idx)
-        try:
-            rows, overflow = _fetch_chunk(sess, chunk)
-            _write_chunk(chunk, rows, overflow, out_dir)
-            completed.append(chunk["chunk_id"])
-        except BucketBlocked:
-            pending.insert(0, chunk)
-            continue
-        except RotateIP:
-            outcome = "rotate_ip"
-            break
-
-    summary = {"outcome": outcome, "completed": completed, "remaining": len(pending)}
-    (out_dir / "worker_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

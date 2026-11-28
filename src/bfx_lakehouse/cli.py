@@ -827,7 +827,7 @@ def _splice_year_tables(
     return pa.concat_tables([prefix, suffix])
 
 
-def _last_non_null_close(existing_path: Path, before_ms: int) -> float | None:
+def _last_non_null_close_in_file(existing_path: Path, before_ms: int) -> float | None:
     if not existing_path.exists():
         return None
     tbl = read_vortex_table(existing_path, columns=["ts_utc", "close"])
@@ -837,6 +837,19 @@ def _last_non_null_close(existing_path: Path, before_ms: int) -> float | None:
     filtered = tbl.filter(pc.less(ts_int, before_ms))
     closes = [c for c in filtered["close"].to_pylist() if c is not None]
     return float(closes[-1]) if closes else None
+
+
+def _seed_prev_close(base_dir: Path, start_year: int, before_ms: int) -> float | None:
+    """Look back across current and prior year partitions down to 2021 for last valid close."""
+    for yr in range(start_year, 2020, -1):
+        val = _last_non_null_close_in_file(base_dir / f"{yr}.vortex", before_ms)
+        if val is not None:
+            return val
+    return None
+
+
+SYNC_INTERVAL_MS = 10 * 86_400_000
+SYNC_JITTER_SLACK_MS = 2 * 3_600_000
 
 
 def cmd_incremental_sync(args: argparse.Namespace) -> None:
@@ -850,7 +863,11 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
 
     now_ms = floor_completed_minute_ms()
     last_sync_ms = int(sync_state.get("last_successful_sync_ms") or 0)
-    if not args.force and last_sync_ms > 0 and (now_ms - last_sync_ms) < 10 * 86_400_000:
+    if (
+        not args.force
+        and last_sync_ms > 0
+        and (now_ms - last_sync_ms) < (SYNC_INTERVAL_MS - SYNC_JITTER_SLACK_MS)
+    ):
         print("Skipping sync: < 10 days since last successful sync.")
         return
 
@@ -973,12 +990,16 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
             target = base_dir / f"{yr}.vortex"
             write_vortex_compact(_splice_year_tables(target, sub, overlap_start_ms), target)
 
+    anomalies: dict[str, int] = {}
+
+    def _merge_anom(src: dict[str, int]) -> None:
+        for k, v in src.items():
+            anomalies[k] = anomalies.get(k, 0) + v
+
     for pair in TRADING_PAIRS:
         base = staging_dir / "data" / "ohlcv_1m" / pair.slug
         cur_yr = dt.datetime.fromtimestamp(overlap_start_ms / 1000, dt.UTC).year
-        seed = _last_non_null_close(base / f"{cur_yr}.vortex", overlap_start_ms)
-        if seed is None:
-            seed = _last_non_null_close(base / f"{cur_yr - 1}.vortex", overlap_start_ms)
+        seed = _seed_prev_close(base, cur_yr, overlap_start_ms)
         res = clean_candles_1m(
             delta_rows[f"ohlcv:{pair.symbol}"],
             overlap_start_ms,
@@ -987,6 +1008,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
             delta_cov,
             seed_prev_close=seed,
         )
+        _merge_anom(res.anomalies)
         _splice_partitioned(res.table, base)
 
         if pair.margin_eligible:
@@ -998,15 +1020,14 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
                 delta_cov,
                 start_ms=overlap_start_ms,
             )
+            _merge_anom(pres.anomalies)
             _splice_partitioned(pres.table, staging_dir / "data" / "positions_1m" / pair.slug)
 
     for fc in FUNDING_CURRENCIES:
         for agg in FUNDING_AGGREGATIONS:
             base = staging_dir / "data" / "funding_rates_1m" / fc / agg.slug
             cur_yr = dt.datetime.fromtimestamp(overlap_start_ms / 1000, dt.UTC).year
-            seed = _last_non_null_close(base / f"{cur_yr}.vortex", overlap_start_ms)
-            if seed is None:
-                seed = _last_non_null_close(base / f"{cur_yr - 1}.vortex", overlap_start_ms)
+            seed = _seed_prev_close(base, cur_yr, overlap_start_ms)
             fres = clean_candles_1m(
                 delta_rows[f"frate:{fc}:{agg.slug}"],
                 overlap_start_ms,
@@ -1015,6 +1036,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
                 delta_cov,
                 seed_prev_close=seed,
             )
+            _merge_anom(fres.anomalies)
             _splice_partitioned(fres.table, base)
 
         fmres = clean_funding_metrics_1m(
@@ -1025,6 +1047,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
             delta_cov,
             start_ms=overlap_start_ms,
         )
+        _merge_anom(fmres.anomalies)
         _splice_partitioned(fmres.table, staging_dir / "data" / "funding_metrics_1m" / fc)
 
         hres = clean_funding_stats_1h(
@@ -1033,23 +1056,26 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
             fstats_cov,
             start_ms=overlap_start_ms,
         )
+        _merge_anom(hres.anomalies)
         _splice_partitioned(hres.table, staging_dir / "data" / "funding_stats_1h" / fc)
 
     for fc, pair_sym in PAIR_CREDITS_COMBINATIONS:
         cres = clean_pair_credits_1m(
             delta_rows[f"fcred:{fc}:{pair_sym}"], overlap_start_ms, now_ms, delta_cov
         )
+        _merge_anom(cres.anomalies)
         _splice_partitioned(
             cres.table,
             staging_dir / "data" / "funding_pair_credits_1m" / fc / symbol_to_slug(pair_sym),
         )
 
-    liq_delta = clean_liquidations(
+    liq_res = clean_liquidations(
         delta_rows["liquidations:global"],
         futures_symbols=futures_symbols,
         target_symbols=TARGET_PAIR_SYMBOLS,
-    ).table
-    for yr, sub in partition_table_by_year(liq_delta).items():
+    )
+    _merge_anom(liq_res.anomalies)
+    for yr, sub in partition_table_by_year(liq_res.table).items():
         target = staging_dir / "data" / "liquidations" / f"{yr}.vortex"
         merged_liq = _splice_year_tables(target, sub, overlap_start_ms)
         write_vortex_compact(merged_liq, target)
@@ -1057,7 +1083,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     active_yr = dt.datetime.fromtimestamp(overlap_start_ms / 1000, dt.UTC).year
     version_label = dt.datetime.fromtimestamp(now_ms / 1000, dt.UTC).strftime("sync-%Y-%m-%d")
     write_dataset_metadata(staging_dir, owner=args.kaggle_owner, slug=args.kaggle_slug)
-    new_manifest = build_dataset_manifest(staging_dir, now_ms, version_label)
+    new_manifest = build_dataset_manifest(staging_dir, now_ms, version_label, anomalies=anomalies)
     (staging_dir / "manifest.json").write_text(json.dumps(new_manifest, indent=2), encoding="utf-8")
     (staging_dir / "README.md").write_text(_generate_dataset_readme(new_manifest), encoding="utf-8")
 

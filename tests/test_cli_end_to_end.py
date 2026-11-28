@@ -391,3 +391,119 @@ def test_build_lakehouse_rejects_incomplete_manifest_and_worker_skips_remote_lea
         )
 
 
+def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pyarrow as pa
+
+    from bfx_lakehouse.manifest import build_dataset_manifest
+    from bfx_lakehouse.vortex_io import write_vortex_compact
+
+    staging = tmp_path / "staging"
+    # 2021 has non-null close=50.0; 2022..2025 has only NULLs -> multiyear lookback finds 50.0!
+    t21 = START_2021_MS
+    t26 = 1767225600000 + 2 * 3_600_000  # 2026-01-01 02:00:00Z
+    last_sync = t26
+    # 9d 23h 15m later (within 2h cron jitter slack -> SHOULD sync, NOT skip!)
+    now_jitter = last_sync + (10 * 86_400_000) - (45 * 60_000)
+
+    def make_tbl(ts: int, close_val: float | None, status: int) -> pa.Table:
+        return pa.table(
+            {
+                "ts_utc": pa.array([ts], type=pa.timestamp("ms", tz="UTC")),
+                "open": pa.array([close_val], type=pa.float64()),
+                "high": pa.array([close_val], type=pa.float64()),
+                "low": pa.array([close_val], type=pa.float64()),
+                "close": pa.array([close_val], type=pa.float64()),
+                "volume": pa.array([1.0 if close_val else None], type=pa.float64()),
+                "bar_status": pa.array([status], type=pa.int8()),
+                "is_filled": pa.array([False], type=pa.bool_()),
+            }
+        )
+
+    base = staging / "data/ohlcv_1m/tBTCUSD"
+    write_vortex_compact(make_tbl(t21, 50.0, 0), base / "2021.vortex")
+    write_vortex_compact(make_tbl(t26, None, 2), base / "2026.vortex")
+    prev_manifest = build_dataset_manifest(staging, target_end_ms=t26, version_label="v1")
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(prev_manifest), encoding="utf-8")
+    sync_state = tmp_path / "state.json"
+    sync_state.write_text(json.dumps({"last_successful_sync_ms": last_sync}), encoding="utf-8")
+
+    class JitterClient:
+        def __init__(self, *_, **__):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def get_json(self, bucket: str, path: str, params: dict | None = None):
+            p = dict(params or {})
+            s = int(p.get("start", 0))
+            e = int(p.get("end", now_jitter + 1))
+            if path.endswith("pub:list:pair:futures"):
+                return [["BTCF0:USTF0"]]
+            if "/v2/candles/trade:1m:tETHUSD/" in path:
+                # Keep exchange alive at 01:00Z and 01:01Z while tBTCUSD is quiet
+                rows = [
+                    [t26 - 3_600_000, 3000.0, 3000.0, 3000.0, 3000.0, 1.0],
+                    [t26 - 3_540_000, 3000.0, 3000.0, 3000.0, 3000.0, 1.0],
+                ]
+                return [r for r in rows if s <= r[0] <= e]
+            if "/v2/candles/trade:1m:tBTCUSD/" in path:
+                # Seed 50.0 from 2021 across quiet 2026 gap, plus clamped high anomaly
+                rows = [[now_jitter, 50.0, 55.0, 49.0, 48.0, 1.0]]
+                return [r for r in rows if s <= r[0] <= e]
+            if "/v2/liquidations/hist" in path:
+                rows = [
+                    [
+                        [
+                            "pos",
+                            1,
+                            now_jitter - 1000,
+                            None,
+                            "tBTCF0:USTF0",
+                            1.0,
+                            1.0,
+                            None,
+                            1,
+                            1,
+                            None,
+                            1.0,
+                        ]
+                    ]
+                ]
+                return [r for r in rows if s <= r[0][2] <= e]
+            return []
+
+    monkeypatch.setattr("bfx_lakehouse.cli.BitfinexClient", JitterClient)
+    monkeypatch.setattr("bfx_lakehouse.cli.dataset_exists", lambda *_: False)
+    monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: now_jitter)
+
+    main(
+        [
+            "incremental-sync",
+            "--sync-state",
+            str(sync_state),
+            "--prev-manifest",
+            str(prev_path),
+            "--staging-dir",
+            str(staging),
+            "--skip-download",
+            "--dry-run",
+        ]
+    )
+    out_manifest = json.loads((staging / "manifest.json").read_text(encoding="utf-8"))
+    # Must NOT have skipped (manifest regenerated for now_jitter) and must track anomalies!
+    assert out_manifest["target_end_ms"] == now_jitter
+    assert out_manifest["anomalies"]["ohlc_clamped"] >= 1
+    assert out_manifest["anomalies"]["futures_filtered"] >= 1
+    # Verify multi-year lookback seeded 50.0 into bar_status=1 at t26 - 3_600_000 (01:00Z)!
+    btc_26 = read_vortex_table(base / "2026.vortex").to_pydict()
+    assert btc_26["close"][1] == 50.0 and btc_26["bar_status"][1] == 1
+
+
+

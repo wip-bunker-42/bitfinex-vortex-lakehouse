@@ -51,6 +51,7 @@ def test_kaggle_worker_bundle_has_internet_enabled_and_valid_python(tmp_path: Pa
     script_src = (bundle / "worker.py").read_text(encoding="utf-8")
     compile(script_src, "worker.py", "exec")
     assert "GITHUB" not in script_src and "GH_TOKEN" not in script_src
+    assert "ohlcv:tBTCUSD" in script_src and "__CHUNKS_JSON__" not in script_src
 
 
 def test_kaggle_worker_does_not_false_trigger_429_on_11010_timestamp(tmp_path: Path) -> None:
@@ -89,4 +90,43 @@ def test_kaggle_worker_does_not_false_trigger_429_on_11010_timestamp(tmp_path: P
     rows, _ = mod._fetch_chunk(sess, chunks[0].to_dict())
     assert len(rows) == 1
     assert rows[0][0] == 1611010020000
+
+
+def test_kaggle_worker_respects_soft_time_limit_and_writes_summary_in_finally(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    import pytest
+
+    chunks = [
+        ChunkSpec("c1", "ohlcv:tBTCUSD", "candles", "candles", "tBTCUSD", "", 0, 120_000, 3),
+        ChunkSpec("c2", "ohlcv:tETHUSD", "candles", "candles", "tETHUSD", "", 0, 120_000, 3),
+    ]
+    bundle = build_kaggle_kernel_bundle(slot_index=3, chunks=chunks, out_dir=tmp_path)
+    spec = importlib.util.spec_from_file_location("kworker_time", bundle / "worker.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mod, "MAX_RUNTIME_SECONDS", 1.0)
+    ticks = iter([0.0, 2.0, 2.0])
+    monkeypatch.setattr(
+        mod, "time", SimpleNamespace(monotonic=lambda: next(ticks, 2.0), sleep=lambda _: None)
+    )
+    mod.main()
+    summary = json.loads((tmp_path / "worker_summary.json").read_text(encoding="utf-8"))
+    assert summary["outcome"] == "time_limit"
+    assert summary["remaining"] == 2
+
+    # Also verify finally: writes worker_summary.json with outcome="error" on crash
+    monkeypatch.setattr(mod, "MAX_RUNTIME_SECONDS", 1500.0)
+    monkeypatch.setattr(mod, "_fetch_chunk", lambda *_: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError, match="boom"):
+        mod.main()
+    err_summary = json.loads((tmp_path / "worker_summary.json").read_text(encoding="utf-8"))
+    assert err_summary["outcome"] == "error"
+
 
