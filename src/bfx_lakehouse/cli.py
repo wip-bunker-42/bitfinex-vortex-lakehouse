@@ -86,6 +86,8 @@ from bfx_lakehouse.kaggle_checkpoint_store import KaggleCheckpointStore
 from bfx_lakehouse.kaggle_ops import (
     DEFAULT_DATASET_OWNER,
     DEFAULT_DATASET_SLUG,
+    KaggleCommandError,
+    _command_http_status,
     build_kaggle_kernel_bundle,
     download_dataset_files,
     download_kernel_output,
@@ -648,7 +650,10 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
         partial_names = {
             f"{cid}{suffix}" for cid in remaining for suffix in (".part.parquet", ".part.meta.json")
         }
-        worker_store.restore(out_dir, names=partial_names)
+        if worker_store.version and partial_names:
+            worker_store.restore(
+                out_dir, names=partial_names, pinned_version=worker_store.version,
+            )
         resume = getattr(args, "resume_kaggle_partials", None)
         if resume:
             KaggleCheckpointStore(f"{dataset}-notebooks").restore(
@@ -683,6 +688,7 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
 
 
 WORKER_DISPATCH_GRACE_SECONDS = 180
+KAGGLE_BACKED_DISPATCH_PER_POLL = 6
 KAGGLE_FAILED_STATES = {
     "error", "failed", "cancelled", "canceled", "cancel_acknowledged", "timed_out",
 }
@@ -930,6 +936,27 @@ def _persist_worker_state(
         current.replace(path)
 
 
+def _persist_backfill_state(persist: Callable[[], None], deadline: float) -> bool:
+    """Keep reservations in memory while Kaggle temporarily limits control writes."""
+    while True:
+        try:
+            persist()
+            return True
+        except KaggleCommandError as exc:
+            if _command_http_status(exc) != 429:
+                raise
+            delay = min(60, deadline - time.monotonic())
+            if delay <= 0:
+                return False
+            print(
+                f"[warn] Kaggle is limiting lease updates. Retrying in {delay:.0f}s.",
+                file=sys.stderr, flush=True,
+            )
+            time.sleep(delay)
+            if time.monotonic() >= deadline:
+                return False
+
+
 def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     validate_kaggle_metadata(owner=args.kaggle_owner)
     manifest_path = Path(args.manifest)
@@ -992,15 +1019,23 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     except Exception as exc:
         raise RuntimeError("Could not load saved worker leases safely") from exc
 
-    def _persist_kaggle() -> None:
-        _persist_worker_state(args.repo, args.release_tag, slots_state_file, kaggle_active, control)
-
-    def _persist_github() -> None:
-        _persist_worker_state(
-            args.repo, args.release_tag, github_state_file, github_active, control,
+    def _persist_kaggle(until: float) -> bool:
+        return _persist_backfill_state(
+            lambda: _persist_worker_state(
+                args.repo, args.release_tag, slots_state_file, kaggle_active, control,
+            ),
+            until,
         )
 
-    def _service_kaggle_slot(slot: int) -> None:
+    def _persist_github() -> bool:
+        return _persist_backfill_state(
+            lambda: _persist_worker_state(
+                args.repo, args.release_tag, github_state_file, github_active, control,
+            ),
+            deadline,
+        )
+
+    def _service_kaggle_slot(slot: int, persist_until: float) -> None:
         kref = f"{args.kaggle_owner}/bfx-vortex-worker-{slot}"
         info = kaggle_active[slot]
         before = dict(info)
@@ -1010,8 +1045,6 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
             print(f"[warn] Kaggle status check failed for slot {slot}: {exc}", file=sys.stderr)
             return
         if action == "harvest":
-            if info != before:
-                _persist_kaggle()
             harvested = _harvest_kaggle_slot(
                 args.repo, args.release_tag, args.kaggle_owner, slot, work_dir,
                 completed_ids, lock,
@@ -1039,9 +1072,9 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
             with lock:
                 leases.pop(f"kaggle_{slot}", None)
             del kaggle_active[slot]
-            _persist_kaggle()
+            _persist_kaggle(persist_until)
         elif info != before:
-            _persist_kaggle()
+            _persist_kaggle(persist_until)
 
     # Local 20th GH runner worker thread running alongside 19 dispatched GH worker runners
     local_leased: set[str] = set()
@@ -1183,6 +1216,8 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 )
                 waiting = sum(entry.get("run_id") is None for entry in github_active.values())
                 needed_gh = max(0, args.max_gh_workers - len(live_ids) - waiting)
+                if kaggle_backfill:
+                    needed_gh = min(needed_gh, KAGGLE_BACKED_DISPATCH_PER_POLL)
                 assignments = []
                 occupied = {entry.get("slot") for entry in github_active.values()}
                 available = [
@@ -1201,11 +1236,11 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         "chunks": b_ids, "run_id": None, "reserved_at": time.time(), "slot": slot,
                     }
                     assignments.append((lease_id, b_ids, slot))
-                if assignments:
-                    _persist_github()
+                if assignments and not _persist_github():
+                    break
                 for index, (lease_id, b_ids, slot) in enumerate(assignments):
                     if kaggle_backfill and index:
-                        time.sleep(2)
+                        time.sleep(5)
                     try:
                         run_id = _dispatch_gh_worker(
                             args.repo, b_ids, args.release_tag, lease_id,
@@ -1223,8 +1258,8 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
 
         # Start GitHub runners before harvesting completed notebook outputs.
         for slot in sorted(kaggle_active):
-            _service_kaggle_slot(slot)
-        if args.enable_kaggle:
+            _service_kaggle_slot(slot, deadline)
+        if args.enable_kaggle and time.monotonic() < deadline:
             launches = []
             for slot in range(1, args.kaggle_slots + 1):
                 if slot in kaggle_active:
@@ -1261,7 +1296,8 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                     }
                     launches.append((slot, bundle))
             if launches:
-                _persist_kaggle()
+                if not _persist_kaggle(deadline):
+                    break
                 for slot, bundle in launches:
                     try:
                         pushed_ver = push_kernel_versioned(bundle, timeout_seconds=1800)
@@ -1271,7 +1307,7 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                     else:
                         if pushed_ver is not None:
                             kaggle_active[slot].update(version=pushed_ver, status="running")
-                _persist_kaggle()
+                _persist_kaggle(deadline)
 
         time.sleep(poll_sleep)
 
@@ -1279,12 +1315,14 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     drain_until = time.monotonic() + 720.0
     while kaggle_active and time.monotonic() < drain_until:
         for slot in list(kaggle_active):
-            _service_kaggle_slot(slot)
+            if time.monotonic() >= drain_until:
+                break
+            _service_kaggle_slot(slot, drain_until)
         if kaggle_active:
             time.sleep(20.0)
 
     if args.enable_kaggle:
-        _persist_kaggle()
+        _persist_kaggle(drain_until)
 
     local_thread.join(timeout=30.0)
     is_complete = expected_ids.issubset(completed_ids)

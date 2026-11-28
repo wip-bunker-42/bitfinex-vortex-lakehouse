@@ -15,8 +15,10 @@ import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from bfx_lakehouse import liquidation_pages
 from bfx_lakehouse.checkpoint import sha256_file
@@ -66,16 +68,16 @@ def list_owned_dataset_versions(refs: set[str]) -> dict[str, int]:
     """Read current version hints for the requested private datasets in one paged listing."""
     api = _authenticated_kaggle_api()
     versions = {}
-    page_token = None
-    while True:
-        page = api.dataset_list_with_response(mine=True, page_size=100, page_token=page_token)
+    page_size = 20
+    for number in count(1):
+        page = api.dataset_list_with_response(mine=True, page_size=page_size, page=number)
         versions.update({
             dataset.ref: dataset.current_version_number for dataset in page.datasets
             if dataset.ref in refs and dataset.current_version_number > 0
         })
-        page_token = page.next_page_token
-        if not page_token or refs.issubset(versions):
+        if len(page.datasets) < page_size or refs.issubset(versions):
             return versions
+    raise AssertionError("Kaggle dataset pagination did not terminate")
 
 
 def _command_http_status(exc: subprocess.CalledProcessError) -> int | None:
@@ -122,10 +124,18 @@ def _run_cmd(cmd: list[str]) -> str:
         ("datasets", "status"), ("datasets", "download"),
         ("kernels", "status"), ("kernels", "output"),
     }
+    return _run_kaggle_operation(
+        cmd, lambda: subprocess.run(cmd, check=True, capture_output=True, text=True).stdout,
+        read_only=read_only,
+    )
+
+
+def _run_kaggle_operation(
+    cmd: list[str], operation: Callable[[], str], *, read_only: bool,
+) -> str:
     for attempt in range(4):
         try:
-            proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
-            return proc.stdout
+            return operation()
         except subprocess.CalledProcessError as exc:
             status = _command_http_status(exc)
             diagnostic = f"{exc.stderr or ''}\n{exc.stdout or ''}".lower()
@@ -252,6 +262,54 @@ def download_dataset_file(dataset_ref: str, filename: str, dest_dir: Path) -> Pa
             "-p", str(dest_dir), "-o", "-q",
         ]
     )
+    return _resolve_dataset_file(filename, dest_dir)
+
+
+def download_checkpoint_file(dataset_ref: str, filename: str, dest_dir: Path) -> Path:
+    """Download an exact private checkpoint file through the SDK's download endpoint."""
+    from kagglesdk.datasets.types.dataset_api_service import ApiDownloadDatasetRequest
+    from requests import RequestException
+
+    owner, slug, version = dataset_ref.split("/")
+    request = ApiDownloadDatasetRequest()
+    request.owner_slug = owner
+    request.dataset_slug = slug
+    request.dataset_version_number = int(version)
+    request.file_name = filename
+    cmd = ["kaggle", "datasets", "download", dataset_ref, "-f", filename]
+    api = _authenticated_kaggle_api()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    temporary = dest_dir / f".{filename}.download"
+
+    def fetch() -> str:
+        try:
+            with api.build_kaggle_client() as sdk:
+                with sdk.datasets.dataset_api_client.download_dataset(request) as response:
+                    response.raise_for_status()
+                    name = filename
+                    if urlsplit(response.url).path.endswith(f"/{filename}.zip"):
+                        name = f"{filename}.zip"
+                    with temporary.open("wb") as output:
+                        for block in response.iter_content(chunk_size=1024 * 1024):
+                            output.write(block)
+                    temporary.replace(dest_dir / name)
+        except RequestException as exc:
+            if exc.response is None:
+                diagnostic = "temporary failure during checkpoint download"
+            else:
+                status = exc.response.status_code
+                retry_after = exc.response.headers.get("Retry-After", "")
+                diagnostic = f"(HTTP {status}) Retry-After: {retry_after}"
+            raise KaggleCommandError(1, cmd, stderr=diagnostic) from None
+        finally:
+            temporary.unlink(missing_ok=True)
+        return ""
+
+    _run_kaggle_operation(cmd, fetch, read_only=True)
+    return _resolve_dataset_file(filename, dest_dir)
+
+
+def _resolve_dataset_file(filename: str, dest_dir: Path) -> Path:
     direct = dest_dir / filename
     if direct.exists():
         return direct

@@ -20,7 +20,7 @@ from zipfile import ZIP_STORED, ZipFile
 from bfx_lakehouse.checkpoint import sha256_file
 from bfx_lakehouse.kaggle_ops import (
     _command_http_status,
-    download_dataset_file,
+    download_checkpoint_file,
     publish_dataset_version,
     validate_kaggle_metadata,
     wait_for_dataset_ready,
@@ -54,7 +54,7 @@ class KaggleCheckpointStore:
 
     def _read_index(self, version: int) -> tuple[dict[str, tuple[int, str]], dict[str, str]]:
         with TemporaryDirectory(prefix="bfx-kaggle-index-") as temp:
-            index = download_dataset_file(f"{self.ref}/{version}", INDEX_NAME, Path(temp))
+            index = download_checkpoint_file(f"{self.ref}/{version}", INDEX_NAME, Path(temp))
             payload = json.loads(index.read_bytes())
         if payload.get("version") != version or not isinstance(payload.get("files"), dict):
             raise ValueError(f"Invalid checkpoint index for {self.ref}/{version}")
@@ -170,7 +170,9 @@ class KaggleCheckpointStore:
             else:
                 if pinned_version < 1:
                     raise ValueError("A pinned Kaggle checkpoint version must be positive")
-                files, _ = self._read_index(pinned_version)
+                files = self.files
+                if pinned_version != self.version:
+                    files, _ = self._read_index(pinned_version)
             selected = set(files) if names is None else files.keys() & names
             selected = {name for name in selected if fnmatch.fnmatchcase(name, pattern)}
             versions: dict[int, list[tuple[str, str]]] = defaultdict(list)
@@ -181,7 +183,7 @@ class KaggleCheckpointStore:
                     versions[version].append((name, digest))
             for version, entries in sorted(versions.items()):
                 with TemporaryDirectory(prefix="bfx-kaggle-restore-") as temp:
-                    archive_path = download_dataset_file(
+                    archive_path = download_checkpoint_file(
                         f"{self.ref}/{version}", BATCH_NAME, Path(temp)
                     )
                     with ZipFile(archive_path) as archive:

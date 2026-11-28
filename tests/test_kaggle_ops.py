@@ -346,6 +346,29 @@ def test_kaggle_status_retries_transient_host_errors(monkeypatch):
     assert len(calls) == 3 and len(sleeps) == 2 and sleeps[0] >= 30
 
 
+def test_kaggle_version_listing_checks_next_numbered_page_without_token(monkeypatch):
+    from types import SimpleNamespace
+
+    from bfx_lakehouse import kaggle_ops
+
+    class Api:
+        def dataset_list_with_response(self, *, mine, page, page_size):
+            assert mine and page_size == 20
+            names = [f"shard-{i}" for i in (range(20) if page == 1 else range(20, 23))]
+            return SimpleNamespace(
+                datasets=[
+                    SimpleNamespace(ref=f"owner/{name}", current_version_number=2)
+                    for name in names
+                ],
+                next_page_token=None,
+            )
+
+    monkeypatch.setattr(kaggle_ops, "_authenticated_kaggle_api", Api)
+    assert kaggle_ops.list_owned_dataset_versions({"owner/shard-0", "owner/shard-22"}) == {
+        "owner/shard-0": 2, "owner/shard-22": 2,
+    }
+
+
 def test_kaggle_write_failure_reports_the_provider_error_without_retry(monkeypatch):
     import subprocess
 

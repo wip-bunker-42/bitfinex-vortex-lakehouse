@@ -77,6 +77,25 @@ def test_prepare_rejects_a_frozen_plan_for_different_bounds(tmp_path: Path, monk
         ])
 
 
+def test_backfill_lease_persist_waits_out_kaggle_throttle(monkeypatch) -> None:
+    from bfx_lakehouse import cli
+    from bfx_lakehouse.kaggle_ops import KaggleCommandError
+
+    calls = []
+    waits = []
+    limited = KaggleCommandError(1, ["kaggle"], stderr="429 Client Error: Too Many Requests")
+
+    def persist():
+        calls.append(True)
+        if len(calls) == 1:
+            raise limited
+
+    monkeypatch.setattr(cli.time, "monotonic", lambda: 100 + sum(waits))
+    monkeypatch.setattr(cli.time, "sleep", waits.append)
+    assert cli._persist_backfill_state(persist, deadline=500)
+    assert len(calls) == 2 and waits == [60]
+
+
 def test_github_lease_survives_long_queue_and_recovers_run_id(monkeypatch) -> None:
     from bfx_lakehouse import cli
 

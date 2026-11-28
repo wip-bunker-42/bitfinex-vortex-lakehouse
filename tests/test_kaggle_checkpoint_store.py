@@ -40,7 +40,7 @@ def fake_kaggle(monkeypatch):
     monkeypatch.setattr(module, "current_dataset_version", version)
     monkeypatch.setattr(module, "publish_dataset_version", publish)
     monkeypatch.setattr(module, "wait_for_dataset_ready", wait)
-    monkeypatch.setattr(module, "download_dataset_file", download)
+    monkeypatch.setattr(module, "download_checkpoint_file", download)
     monkeypatch.setattr(backfill, "list_owned_dataset_versions", list_versions)
     return module, datasets, downloads
 
