@@ -108,7 +108,19 @@ class BitfinexClient:
     def _is_rate_limit_response(status_code: int, body_text: str) -> bool:
         if status_code == 429:
             return True
-        if "ERR_RATE_LIMIT" in body_text or "ratelimit: error" in body_text or "11010" in body_text:
+        if status_code >= 400 and (
+            "ERR_RATE_LIMIT" in body_text
+            or "ratelimit: error" in body_text
+            or "11010" in body_text
+        ):
+            return True
+        try:
+            parsed = json.loads(body_text)
+        except json.JSONDecodeError:
+            return False
+        if isinstance(parsed, list) and parsed and parsed[0] == "error":
+            return True
+        if isinstance(parsed, dict) and parsed.get("error") == "ERR_RATE_LIMIT":
             return True
         return False
 

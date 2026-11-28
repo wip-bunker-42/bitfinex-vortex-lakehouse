@@ -195,5 +195,10 @@ def download_checkpoint_assets(
         cmd = ["release", "download", rel_tag, "-R", repo, "-D", str(dest_dir), "--clobber"]
         if pattern:
             cmd.extend(["-p", pattern])
-        subprocess.run(["gh", *cmd], capture_output=True, text=True)
+        proc = subprocess.run(["gh", *cmd], capture_output=True, text=True)
+        if proc.returncode != 0:
+            err = (proc.stderr or "").lower()
+            if "no assets" in err or "release not found" in err:
+                continue
+            raise RuntimeError(f"gh release download failed for {rel_tag}: {proc.stderr}")
     return sorted(dest_dir.iterdir())

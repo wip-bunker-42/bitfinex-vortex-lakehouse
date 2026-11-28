@@ -83,6 +83,17 @@ def test_funding_stats_1h_snaps_to_05_00_and_marks_missing_hours_null() -> None:
     assert d["frr_raw"][1] is None and d["source_ts_utc"][1] is None
 
 
+def test_funding_stats_1h_allows_nullable_secondary_fields() -> None:
+    h0 = 1609459500000
+    raw = [[h0, None, None, 1e-6, 15.0, None, None, 1000.0, 800.0, None, None, None]]
+    res = clean_funding_stats_1h(raw, h0, coverage_intervals=[(h0 - 300_000, h0 + 300_000)])
+    d = res.table.to_pydict()
+    assert d["row_status"] == [0]
+    assert d["funding_amount"] == [1000.0]
+    assert d["funding_below_threshold"] == [None]
+
+
+
 def test_liquidations_full_lifecycle_dedup_with_none_price() -> None:
     raw = [
         ["pos", 10, 5000, None, "tBTCF0:USTF0", 1.0, 50000.0, None, 1, 1, None, 49000.0],

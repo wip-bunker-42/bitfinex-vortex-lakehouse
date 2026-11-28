@@ -67,3 +67,15 @@ def test_token_bucket_paces_requests_within_rate_limit() -> None:
     client.get_json("candles", "/v2/candles/trade:1m:tBTCUSD/hist")
     assert len(slept) == 1
     assert slept[0] == pytest.approx(2.0)
+
+
+def test_200_ok_containing_11010_timestamp_does_not_trigger_rate_limit() -> None:
+    payload = [[1611010020000, 35000.0, 35010.0, 35020.0, 34990.0, 1.5]]
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = BitfinexClient(transport=httpx.MockTransport(handler), sleeper=lambda _: None)
+    assert client.get_json("candles", "/v2/candles/trade:1m:tBTCUSD/hist") == payload
+    assert client.is_bucket_blocked("candles") is False
+

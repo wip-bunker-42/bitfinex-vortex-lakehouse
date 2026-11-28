@@ -123,12 +123,12 @@ def fetch_liquidations_forward(
                 collected.append(row)
 
         if len(unwrapped) >= limit:
-            if max_ts > min_ts:
+            if max_ts > cursor and max_ts > min_ts:
                 next_cursor = max_ts
             else:
-                # All `limit` events happened in a single millisecond: avoid infinite loop.
+                # Single-ms overflow or non-advancing cursor: advance +1ms and warn.
                 overflow_warnings += 1
-                next_cursor = max_ts + 1
+                next_cursor = max(cursor + 1, max_ts + 1)
         else:
             next_cursor = max(cursor + 1, max_ts + 1)
 

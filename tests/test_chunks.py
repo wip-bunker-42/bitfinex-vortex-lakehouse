@@ -6,6 +6,7 @@ from bfx_lakehouse.checkpoint import (
     write_raw_chunk_parquet,
 )
 from bfx_lakehouse.chunks import (
+    DEFAULT_SLICE_DAYS,
     build_chunk_manifest,
     build_kaggle_batch,
     select_next_chunk,
@@ -109,3 +110,27 @@ def test_discovery_finds_starts_and_futures_set() -> None:
     assert disc["ohlcv:tUDCUST"].earliest_ms == 1609464660000
     assert disc["funding_stats:fSOL"].earliest_ms is not None
     assert disc["funding_stats:fSOL"].earliest_ms <= 1609459200000 + 150 * 86400_000
+
+
+def test_probe_funding_stats_start_preserves_jan_01_when_full_250_hours() -> None:
+    t0 = 1609459200000
+    h = 3_600_000
+
+    class HourlyClient:
+        def get_json(self, bucket: str, path: str, params: dict | None = None):
+            if path.endswith("pub:list:pair:futures"):
+                return [[]]
+            if "/funding/stats/" in path:
+                end = int((params or {})["end"])
+                # Exact hourly :05:00 rows from t0 + 300s upward, returning latest 250 <= end
+                first_slot = t0 + 300_000
+                slots = list(range(first_slot, end + 1, h))
+                return [[ts, None, None, 1e-6] for ts in reversed(slots[-250:])]
+            return [[t0, 1.0]]
+
+    disc = discover_all_series_starts(
+        HourlyClient(), start_floor_ms=t0, end_ms=t0 + 60 * 86400_000
+    )
+    assert disc["funding_stats:fUSD"].earliest_ms == t0
+    assert DEFAULT_SLICE_DAYS["liquidations"] <= 14
+

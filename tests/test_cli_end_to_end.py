@@ -170,3 +170,224 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
     assert btc_updated.num_rows == 4
     liq_updated = read_vortex_table(staging / "data/liquidations/2021.vortex")
     assert liq_updated["symbol"].to_pylist() == ["tBTCUSD", "tETHUSD"]
+
+
+def test_completed_ids_requires_parquet_and_download_raises_on_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    import pytest
+
+    from bfx_lakehouse.checkpoint import download_checkpoint_assets
+    from bfx_lakehouse.cli import _completed_ids_from_assets
+
+    assets = {"c1.meta.json", "c1.parquet", "c2.meta.json"}
+    assert _completed_ids_from_assets(assets) == {"c1"}
+
+    def fake_run(cmd, **_):
+        if "download" in cmd:
+            return SimpleNamespace(returncode=1, stdout="", stderr="network error")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("bfx_lakehouse.checkpoint.subprocess.run", fake_run)
+    with pytest.raises(RuntimeError):
+        download_checkpoint_assets("wip-bunker-42/repo", "checkpoints-v1", tmp_path)
+
+
+def test_incremental_sync_checks_prior_year_sha256_and_fetches_60s_snap_slack(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pyarrow as pa
+    import pytest
+
+    from bfx_lakehouse.manifest import build_dataset_manifest
+    from bfx_lakehouse.vortex_io import write_vortex_compact
+
+    staging = tmp_path / "staging"
+    t25 = 1735689600000  # 2025-01-01 00:00:00Z
+    h_prev = 1767268800000 + 300_000  # 2026-01-01 12:05:00Z
+    h_snap_source = h_prev - 3_600_000 - 15_000  # 11:04:45Z (snaps to 11:05:00Z!)
+    h_cur = h_prev + 3_600_000  # 13:05:00Z
+
+    tbl_25 = pa.table(
+        {
+            "ts_utc": pa.array([t25], type=pa.timestamp("ms", tz="UTC")),
+            "open": pa.array([90000.0], type=pa.float64()),
+            "high": pa.array([90000.0], type=pa.float64()),
+            "low": pa.array([90000.0], type=pa.float64()),
+            "close": pa.array([90000.0], type=pa.float64()),
+            "volume": pa.array([1.0], type=pa.float64()),
+            "bar_status": pa.array([0], type=pa.int8()),
+            "is_filled": pa.array([False], type=pa.bool_()),
+        }
+    )
+    write_vortex_compact(tbl_25, staging / "data/ohlcv_1m/tBTCUSD/2025.vortex")
+    prev_manifest = build_dataset_manifest(staging, target_end_ms=h_prev, version_label="v1")
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(prev_manifest), encoding="utf-8")
+    sync_state = tmp_path / "state.json"
+    sync_state.write_text(json.dumps({"last_successful_sync_ms": 0}), encoding="utf-8")
+
+    # Tamper 2025 immutable partition -> incremental-sync MUST fail pre-check!
+    tampered = pa.table(
+        {
+            "ts_utc": pa.array([t25 + 60_000], type=pa.timestamp("ms", tz="UTC")),
+            "open": pa.array([90000.0], type=pa.float64()),
+            "high": pa.array([90000.0], type=pa.float64()),
+            "low": pa.array([90000.0], type=pa.float64()),
+            "close": pa.array([90000.0], type=pa.float64()),
+            "volume": pa.array([1.0], type=pa.float64()),
+            "bar_status": pa.array([0], type=pa.int8()),
+            "is_filled": pa.array([False], type=pa.bool_()),
+        }
+    )
+    write_vortex_compact(tampered, staging / "data/ohlcv_1m/tBTCUSD/2025.vortex")
+    monkeypatch.setattr("bfx_lakehouse.cli.dataset_exists", lambda *_: False)
+    monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: h_cur)
+    with pytest.raises(RuntimeError, match="SHA256"):
+        main(
+            [
+                "incremental-sync",
+                "--sync-state",
+                str(sync_state),
+                "--prev-manifest",
+                str(prev_path),
+                "--staging-dir",
+                str(staging),
+                "--force",
+                "--skip-download",
+                "--dry-run",
+            ]
+        )
+
+    # Now verify funding_stats fetch start includes -60s slack so 11:04:45Z is NOT missed
+    captured_fstats_starts: list[int] = []
+
+    class SnapClient:
+        def __init__(self, *_, **__):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def get_json(self, bucket: str, path: str, params: dict | None = None):
+            if path.endswith("pub:list:pair:futures"):
+                return [[]]
+            if "/funding/stats/" in path:
+                return [
+                    [h_cur, None, None, 1e-6, 10.0, None, None, 100.0, 50.0, None, None, 5.0],
+                    [h_prev, None, None, 1e-6, 10.0, None, None, 100.0, 50.0, None, None, 5.0],
+                    [
+                        h_snap_source,
+                        None,
+                        None,
+                        1e-6,
+                        10.0,
+                        None,
+                        None,
+                        100.0,
+                        50.0,
+                        None,
+                        None,
+                        5.0,
+                    ],
+                ]
+            return []
+
+    def spy_reverse(client, path, start_ms, end_ms, limit=250):
+        captured_fstats_starts.append(start_ms)
+        return client.get_json("funding_stats", path, {"end": end_ms})
+
+    monkeypatch.setattr("bfx_lakehouse.cli.BitfinexClient", SnapClient)
+    monkeypatch.setattr("bfx_lakehouse.cli.fetch_funding_stats_reverse", spy_reverse)
+    write_vortex_compact(tbl_25, staging / "data/ohlcv_1m/tBTCUSD/2025.vortex")
+    main(
+        [
+            "incremental-sync",
+            "--sync-state",
+            str(sync_state),
+            "--prev-manifest",
+            str(prev_path),
+            "--staging-dir",
+            str(staging),
+            "--force",
+            "--skip-download",
+            "--dry-run",
+        ]
+    )
+    expected_overlap = ((h_prev - 3_600_000) // 60_000) * 60_000
+    assert all(s <= expected_overlap - 60_000 for s in captured_fstats_starts)
+
+
+def test_build_lakehouse_rejects_incomplete_manifest_and_worker_skips_remote_leases(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pytest
+
+    from bfx_lakehouse.chunks import ChunkSpec
+    from bfx_lakehouse.cli import _run_worker_loop
+    from bfx_lakehouse.http_client import RotateIPSignal
+
+    # 1. Worker respects external/remote leased IDs and stops on RotateIPSignal cleanly
+    c1 = ChunkSpec("c1", "ohlcv:tBTCUSD", "candles", "candles", "tBTCUSD", "", 0, 120_000, 3)
+    c2 = ChunkSpec("c2", "ohlcv:tETHUSD", "candles", "candles", "tETHUSD", "", 0, 120_000, 3)
+
+    class RotatingClient:
+        def __init__(self, *_, **__):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def is_bucket_blocked(self, _: str) -> bool:
+            return False
+
+        def mark_bucket_blocked(self, _: str) -> None:
+            pass
+
+        def get_json(self, *_a, **_kw):
+            raise RotateIPSignal("candles", "ip banned")
+
+    monkeypatch.setattr("bfx_lakehouse.cli.BitfinexClient", RotatingClient)
+    res = _run_worker_loop(
+        [c1, c2],
+        tmp_path / "w",
+        extra_leased_fn=lambda: {"c1"},  # c1 is owned remotely!
+    )
+    assert res["outcome"] == "rotate_ip"
+    assert res["completed"] == []
+
+    # 2. build-lakehouse with --tasks-manifest raises when any expected chunk is missing
+    tasks_path = tmp_path / "tasks.json"
+    tasks_path.write_text(
+        json.dumps({"end_ms": 120_000, "chunks": [c1.to_dict()]}), encoding="utf-8"
+    )
+    disc_path = tmp_path / "disc.json"
+    disc_path.write_text("{}", encoding="utf-8")
+    fut_path = tmp_path / "fut.json"
+    fut_path.write_text("[]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Missing incomplete chunks"):
+        main(
+            [
+                "build-lakehouse",
+                "--raw-dir",
+                str(tmp_path / "empty_raw"),
+                "--tasks-manifest",
+                str(tasks_path),
+                "--discovery-json",
+                str(disc_path),
+                "--futures-json",
+                str(fut_path),
+                "--out-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+
+

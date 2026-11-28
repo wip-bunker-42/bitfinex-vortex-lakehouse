@@ -353,6 +353,15 @@ def clean_funding_metrics_1m(
     return CleanResult(table, anomalies)
 
 
+def _float_or_none(val: object, anomalies: dict[str, int]) -> float | None:
+    if val is None:
+        return None
+    if _is_finite(val):
+        return float(val)
+    anomalies["non_finite_skipped"] += 1
+    return None
+
+
 def clean_funding_stats_1h(
     raw_rows: list[list],
     end_ms_inclusive: int,
@@ -361,7 +370,10 @@ def clean_funding_stats_1h(
 ) -> CleanResult:
     """Clean hourly :05:00 UTC funding/stats snapshots onto dense hourly grid (no ffill)."""
     anomalies = {"funding_stats_off_slot": 0, "non_finite_skipped": 0}
-    slot_obs: dict[int, tuple[int, float, float, float, float, float]] = {}
+    slot_obs: dict[
+        int,
+        tuple[int, float | None, float | None, float | None, float | None, float | None],
+    ] = {}
 
     for row in raw_rows:
         if len(row) < 12:
@@ -371,20 +383,16 @@ def clean_funding_stats_1h(
         if abs(raw_ts - nearest_slot) > MINUTE_MS:
             anomalies["funding_stats_off_slot"] += 1
             continue
-        vals = (row[3], row[4], row[7], row[8], row[11])
-        if not all(_is_finite(v) for v in vals):
-            anomalies["non_finite_skipped"] += 1
+        frr_raw = _float_or_none(row[3], anomalies)
+        avg_p = _float_or_none(row[4], anomalies)
+        famt = _float_or_none(row[7], anomalies)
+        fused = _float_or_none(row[8], anomalies)
+        fbelow = _float_or_none(row[11], anomalies)
+        if frr_raw is None and famt is None and fused is None:
             continue
         existing = slot_obs.get(nearest_slot)
         if existing is None or abs(raw_ts - nearest_slot) <= abs(existing[0] - nearest_slot):
-            slot_obs[nearest_slot] = (
-                raw_ts,
-                float(row[3]),
-                float(row[4]),
-                float(row[7]),
-                float(row[8]),
-                float(row[11]),
-            )
+            slot_obs[nearest_slot] = (raw_ts, frr_raw, avg_p, famt, fused, fbelow)
 
     schema = pa.schema(
         [
@@ -431,8 +439,8 @@ def clean_funding_stats_1h(
             raw_ts, frr_raw, avg_p, famt, fused, fbelow = obs
             src_col.append(raw_ts)
             frr_raw_col.append(frr_raw)
-            frr_daily_col.append(frr_raw * 365.0)
-            frr_apr_col.append(frr_raw * 365.0 * 365.0)
+            frr_daily_col.append(frr_raw * 365.0 if frr_raw is not None else None)
+            frr_apr_col.append(frr_raw * 365.0 * 365.0 if frr_raw is not None else None)
             avg_period_col.append(avg_p)
             f_amt_col.append(famt)
             f_used_col.append(fused)

@@ -95,10 +95,11 @@ jobs:
             exit 0
           fi
 
-          END_MS=$(python -c "import json; print(json.load(open('work/tasks_manifest.json'))['end_ms'])")
+          END_MS=$(python -c "import json; print(int(json.load(open('work/tasks_manifest.json'))['end_ms']) - 60000)")
           bfx-lakehouse build-lakehouse \
             --raw-dir work/raw_all \
             --download-repo "${{ github.repository }}" \
+            --tasks-manifest work/tasks_manifest.json \
             --discovery-json work/discovery.json \
             --futures-json work/futures_symbols.json \
             --out-dir staging \
@@ -110,4 +111,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state/manifest.json state/sync_state.json
-          git diff --cached --quiet || (git commit -m "chore: record initial backfill manifest and sync watermark" && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: record initial backfill manifest and sync watermark"
+            git pull --rebase origin main
+            git push
+          fi

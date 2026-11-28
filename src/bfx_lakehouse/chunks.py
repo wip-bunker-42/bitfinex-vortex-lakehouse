@@ -9,7 +9,7 @@ from bfx_lakehouse.catalog import RATE_LIMITS
 from bfx_lakehouse.discovery import DAY_MS, SeriesDiscovery
 
 DEFAULT_SLICE_DAYS: dict[str, int] = {
-    "liquidations": 30,
+    "liquidations": 7,
     "stats1": 180,
     "funding_stats": 365,
     "candles": 365,
@@ -111,8 +111,8 @@ def estimate_chunk_minutes(chunk: ChunkSpec) -> float:
     days = max(0.01, (chunk.end_ms - chunk.start_ms) / DAY_MS)
     rpm = RATE_LIMITS[chunk.bucket].requests_per_min
     if chunk.bucket == "liquidations":
-        est_pages = max(2.0, days / 2.0)
-    elif chunk.bucket == "funding_stats":
+        return max(2.5, days * 1.1)
+    if chunk.bucket == "funding_stats":
         est_pages = max(1.0, (days * 24.0) / 250.0)
     else:
         est_pages = max(1.0, (days * 1440.0) / 10000.0)

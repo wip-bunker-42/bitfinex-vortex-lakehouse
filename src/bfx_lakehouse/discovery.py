@@ -88,12 +88,21 @@ def _probe_forward_start(
 def _probe_funding_stats_start(
     client: JsonFetcher, path: str, start_floor_ms: int, end_ms: int
 ) -> int | None:
-    jan_rows = client.get_json(
-        "funding_stats", path, {"end": min(end_ms, start_floor_ms + 30 * DAY_MS), "limit": 250}
-    )
+    probe_end = min(end_ms, start_floor_ms + 10 * DAY_MS)
+    jan_rows = client.get_json("funding_stats", path, {"end": probe_end, "limit": 250})
     if jan_rows:
         oldest = min(int(r[0]) for r in jan_rows)
-        return start_floor_ms if oldest <= start_floor_ms else max(start_floor_ms, oldest - DAY_MS)
+        while len(jan_rows) >= 250 and oldest > start_floor_ms:
+            next_end = oldest - 1
+            if next_end < start_floor_ms:
+                break
+            jan_rows = client.get_json("funding_stats", path, {"end": next_end, "limit": 250})
+            if not jan_rows:
+                break
+            oldest = min(oldest, *(int(r[0]) for r in jan_rows))
+        return start_floor_ms if oldest <= start_floor_ms + 3_600_000 else max(
+            start_floor_ms, oldest - DAY_MS
+        )
 
     # Coarse binary search over [start_floor_ms, end_ms] to locate delayed launch (e.g., fSOL)
     latest = client.get_json("funding_stats", path, {"end": end_ms, "limit": 1})

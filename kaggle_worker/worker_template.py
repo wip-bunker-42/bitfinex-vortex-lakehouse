@@ -1,4 +1,4 @@
-"""Self-contained Kaggle CPU batch worker using only stdlib, requests, and pyarrow."""
+"""Self-contained Kaggle CPU batch worker using only Python stdlib and pyarrow."""
 
 from __future__ import annotations
 
@@ -6,11 +6,13 @@ import hashlib
 import json
 import random
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-import requests
 
 CHUNKS_JSON = "__CHUNKS_JSON__"
 BASE_URL = "https://api-pub.bitfinex.com"
@@ -34,14 +36,38 @@ def _group(bucket: str) -> str:
     return "stats_group" if bucket in {"stats1", "funding_stats"} else bucket
 
 
+def _is_rate_limit(status_code: int, body_text: str) -> bool:
+    if status_code == 429:
+        return True
+    if status_code >= 400 and (
+        "ERR_RATE_LIMIT" in body_text
+        or "ratelimit: error" in body_text
+        or "11010" in body_text
+    ):
+        return True
+    try:
+        parsed = json.loads(body_text)
+    except json.JSONDecodeError:
+        return False
+    if isinstance(parsed, list) and parsed and parsed[0] == "error":
+        return True
+    return isinstance(parsed, dict) and parsed.get("error") == "ERR_RATE_LIMIT"
+
+
 class PacedSession:
     """Minimal Bitfinex REST client with per-group pacing and fast IP-rotation exit."""
 
     def __init__(self) -> None:
-        self.sess = requests.Session()
-        self.sess.headers["User-Agent"] = "bfx-kaggle-worker/0.1"
         self.last_at: dict[str, float] = {}
         self.blocked_groups: set[str] = set()
+
+    def _http_get(self, url: str) -> tuple[int, str]:
+        req = urllib.request.Request(url, headers={"User-Agent": "bfx-kaggle-worker/0.1"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return int(resp.status), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as err:
+            return int(err.code), err.read().decode("utf-8", errors="replace")
 
     def get_json(self, bucket: str, path: str, params: dict | None = None) -> list:
         grp = _group(bucket)
@@ -50,6 +76,9 @@ class PacedSession:
 
         rpm = RATES_PER_MIN[bucket]
         min_dt = 60.0 / rpm
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        url = f"{BASE_URL}{path}{qs}"
+
         for attempt in range(4):
             now = time.monotonic()
             prev = self.last_at.get(grp)
@@ -60,29 +89,30 @@ class PacedSession:
             self.last_at[grp] = time.monotonic()
 
             try:
-                resp = self.sess.get(f"{BASE_URL}{path}", params=params, timeout=20)
-            except requests.RequestException:
+                status_code, body = self._http_get(url)
+            except (urllib.error.URLError, TimeoutError, OSError):
                 if attempt >= 3:
                     raise
                 time.sleep(min(8.0, 2**attempt))
                 continue
 
-            body = resp.text
-            if resp.status_code == 429 or "ERR_RATE_LIMIT" in body or "11010" in body:
+            if _is_rate_limit(status_code, body):
                 had_other = bool(self.blocked_groups - {grp})
                 self.blocked_groups.add(grp)
                 if had_other:
                     raise RotateIP(f"multi-bucket 429 on {bucket}")
                 raise BucketBlocked(bucket)
 
-            if resp.status_code >= 500:
+            if status_code >= 500:
                 if attempt >= 3:
-                    resp.raise_for_status()
+                    raise RuntimeError(f"Bitfinex server HTTP {status_code}: {body[:200]}")
                 time.sleep(min(8.0, 2**attempt))
                 continue
 
-            resp.raise_for_status()
-            return resp.json()
+            if status_code >= 400:
+                raise RuntimeError(f"Bitfinex client HTTP {status_code}: {body[:200]}")
+
+            return json.loads(body)
         return []
 
 
@@ -155,11 +185,11 @@ def _fetch_chunk(sess: PacedSession, chunk: dict) -> tuple[list[list], int]:
         min_ts, max_ts = min(ts_vals), max(ts_vals)
         rows.extend(r for r in unwrapped if cur <= int(r[2]) < end_ms)
         if len(unwrapped) >= 500:
-            if max_ts > min_ts:
+            if max_ts > cur and max_ts > min_ts:
                 cur = max_ts
             else:
                 overflow += 1
-                cur = max_ts + 1
+                cur = max(cur + 1, max_ts + 1)
         else:
             cur = max(cur + 1, max_ts + 1)
     return rows, overflow

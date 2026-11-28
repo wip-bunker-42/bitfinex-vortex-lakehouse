@@ -51,3 +51,42 @@ def test_kaggle_worker_bundle_has_internet_enabled_and_valid_python(tmp_path: Pa
     script_src = (bundle / "worker.py").read_text(encoding="utf-8")
     compile(script_src, "worker.py", "exec")
     assert "GITHUB" not in script_src and "GH_TOKEN" not in script_src
+
+
+def test_kaggle_worker_does_not_false_trigger_429_on_11010_timestamp(tmp_path: Path) -> None:
+    import importlib.util
+
+    chunks = [
+        ChunkSpec(
+            "c_11010",
+            "ohlcv:tBTCUSD",
+            "candles",
+            "candles",
+            "tBTCUSD",
+            "",
+            1611010000000,
+            1611010120000,
+            3,
+        )
+    ]
+    bundle = build_kaggle_kernel_bundle(slot_index=2, chunks=chunks, out_dir=tmp_path)
+    spec = importlib.util.spec_from_file_location("kworker_test", bundle / "worker.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    calls = 0
+
+    def fake_http_get(_url: str) -> tuple[int, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return 200, json.dumps([[1611010020000, 35000.0, 35010.0, 35020.0, 34990.0, 1.0]])
+        return 200, "[]"
+
+    sess = mod.PacedSession()
+    sess._http_get = fake_http_get
+    rows, _ = mod._fetch_chunk(sess, chunks[0].to_dict())
+    assert len(rows) == 1
+    assert rows[0][0] == 1611010020000
+

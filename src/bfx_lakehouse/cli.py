@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -99,6 +100,15 @@ def parse_utc_to_ms(value: str) -> int:
     return int(parsed.timestamp() * 1000)
 
 
+def _completed_ids_from_assets(assets: set[str]) -> set[str]:
+    """Return chunk IDs that have BOTH .meta.json and .parquet present in release assets."""
+    return {
+        name[:-10]
+        for name in assets
+        if name.endswith(".meta.json") and f"{name[:-10]}.parquet" in assets
+    }
+
+
 def _fetch_chunk_rows(client: BitfinexClient, chunk: ChunkSpec) -> tuple[list[list], int]:
     path = endpoint_path_for_series(chunk.endpoint_family, chunk.symbol, chunk.extra)
     if chunk.endpoint_family in {"candles", "stats1"}:
@@ -124,6 +134,7 @@ def _run_worker_loop(
     completed_ids: set[str] | None = None,
     leased_ids: set[str] | None = None,
     lock: threading.Lock | None = None,
+    extra_leased_fn: Callable[[], set[str]] | None = None,
 ) -> dict:
     """Fetch chunks dynamically, checkpointing each immediately, rotating IP on multi-429."""
     done = completed_ids if completed_ids is not None else set()
@@ -141,17 +152,19 @@ def _run_worker_loop(
             }
             if lock:
                 with lock:
-                    chunk = select_next_chunk(chunks, done, leased, blocked)
+                    effective_leased = leased | (extra_leased_fn() if extra_leased_fn else set())
+                    chunk = select_next_chunk(chunks, done, effective_leased, blocked)
                     if chunk is not None:
                         leased.add(chunk.chunk_id)
             else:
-                chunk = select_next_chunk(chunks, done, leased, blocked)
+                effective_leased = leased | (extra_leased_fn() if extra_leased_fn else set())
+                chunk = select_next_chunk(chunks, done, effective_leased, blocked)
                 if chunk is not None:
                     leased.add(chunk.chunk_id)
 
             if chunk is None:
                 remaining_any = any(
-                    c.chunk_id not in done and c.chunk_id not in leased for c in chunks
+                    c.chunk_id not in done and c.chunk_id not in effective_leased for c in chunks
                 )
                 if remaining_any and blocked:
                     outcome = "rotate_ip"
@@ -243,7 +256,7 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
     completed_ids: set[str] = set()
     if args.release_repo:
         assets = list_checkpoint_assets(args.release_repo, args.release_tag)
-        completed_ids = {name[:-10] for name in assets if name.endswith(".meta.json")}
+        completed_ids = _completed_ids_from_assets(assets)
 
     res = _run_worker_loop(
         chunks=chunks,
@@ -258,7 +271,7 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
     )
 
 
-def _active_gh_worker_runs(repo: str, workflow_name: str = "backfill-worker.yml") -> int:
+def _active_gh_worker_runs(repo: str, workflow_name: str = "backfill-worker.yml") -> int | None:
     proc = subprocess.run(
         [
             "gh",
@@ -277,8 +290,11 @@ def _active_gh_worker_runs(repo: str, workflow_name: str = "backfill-worker.yml"
         text=True,
     )
     if proc.returncode != 0 or not proc.stdout.strip():
-        return 0
-    runs = json.loads(proc.stdout)
+        return None
+    try:
+        runs = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
     return sum(1 for r in runs if r.get("status") in {"queued", "in_progress", "waiting"})
 
 
@@ -302,6 +318,40 @@ def _dispatch_gh_worker(repo: str, chunk_ids: list[str], release_tag: str) -> No
     )
 
 
+def _harvest_kaggle_slot(
+    repo: str,
+    release_tag: str,
+    kaggle_owner: str,
+    slot: int,
+    work_dir: Path,
+    completed_ids: set[str],
+    lock: threading.Lock,
+) -> bool:
+    """Download completed chunks from a finished Kaggle slot and upload them to checkpoints-v1."""
+    kref = f"{kaggle_owner}/bfx-vortex-worker-{slot}"
+    k_out = work_dir / f"kaggle_out_{slot}"
+    k_out.mkdir(parents=True, exist_ok=True)
+    for f in k_out.glob("*"):
+        f.unlink()
+    try:
+        download_kernel_output(kref, k_out)
+        metas = read_completed_chunk_metadata(k_out)
+        uploaded_cids: list[str] = []
+        for cid, meta in metas.items():
+            pq_f = k_out / f"{cid}.parquet"
+            meta_f = k_out / f"{cid}.meta.json"
+            if pq_f.exists() and sha256_file(pq_f) == meta["sha256"]:
+                upload_checkpoint_files(repo, release_tag, [pq_f, meta_f], chunk_id=cid)
+                uploaded_cids.append(cid)
+        if uploaded_cids:
+            with lock:
+                completed_ids.update(uploaded_cids)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] Failed harvesting Kaggle slot {slot}: {exc}", file=sys.stderr)
+        return False
+
+
 def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     manifest_path = Path(args.manifest)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -313,26 +363,45 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     upload_checkpoint_files(args.repo, args.release_tag, [manifest_path])
 
     assets = list_checkpoint_assets(args.repo, args.release_tag)
-    completed_ids = {name[:-10] for name in assets if name.endswith(".meta.json")}
+    completed_ids = _completed_ids_from_assets(assets)
     leases: dict[str, tuple[float, list[str]]] = {}  # owner_key -> (expires_monotonic, chunk_ids)
     lock = threading.Lock()
     started = time.monotonic()
     deadline = started + args.max_runtime_minutes * 60.0
 
+    # Recover any Kaggle slots left active from a prior orchestrator cycle before pushing new runs
+    kaggle_active: dict[int, list[str]] = {}
+    slots_state_file = work_dir / "kaggle_slots_state.json"
+    try:
+        download_checkpoint_assets(
+            args.repo, args.release_tag, work_dir, pattern="kaggle_slots_state.json"
+        )
+        if slots_state_file.exists():
+            saved = json.loads(slots_state_file.read_text(encoding="utf-8"))
+            for slot_str, cids in saved.items():
+                slot_num = int(slot_str)
+                kaggle_active[slot_num] = list(cids)
+                leases[f"kaggle_{slot_num}"] = (time.monotonic() + 2100.0, list(cids))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] Could not load saved kaggle_slots_state.json: {exc}", file=sys.stderr)
+
     # Local 20th GH runner worker thread running alongside 19 dispatched GH worker runners
     local_leased: set[str] = set()
+
+    def _remote_leases_snapshot() -> set[str]:
+        return {cid for _, cids in leases.values() for cid in cids}
 
     def _local_runner() -> None:
         while time.monotonic() < deadline - 120:
             with lock:
-                leased_flat = {cid for _, cids in leases.values() for cid in cids} | local_leased
+                leased_flat = _remote_leases_snapshot() | local_leased
                 pending_any = any(
                     c.chunk_id not in completed_ids and c.chunk_id not in leased_flat
                     for c in chunks
                 )
             if not pending_any:
                 break
-            _run_worker_loop(
+            res = _run_worker_loop(
                 chunks=chunks,
                 out_dir=work_dir / "local_worker",
                 release_repo=args.repo,
@@ -341,26 +410,25 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 completed_ids=completed_ids,
                 leased_ids=local_leased,
                 lock=lock,
+                extra_leased_fn=_remote_leases_snapshot,
             )
+            if res.get("outcome") == "rotate_ip":
+                break
 
     local_thread = threading.Thread(target=_local_runner, daemon=True)
     local_thread.start()
 
-    kaggle_active: dict[int, list[str]] = {}
     gh_counter = 0
 
     while time.monotonic() < deadline:
         now_mono = time.monotonic()
-        # Refresh completed set from release assets
         assets = list_checkpoint_assets(args.repo, args.release_tag)
-        remote_done = {name[:-10] for name in assets if name.endswith(".meta.json")}
+        remote_done = _completed_ids_from_assets(assets)
         with lock:
             completed_ids.update(remote_done)
-            # Expire stale leases (> 35 minutes)
             expired = [k for k, (exp, _) in leases.items() if now_mono > exp]
             for k in expired:
                 leases.pop(k, None)
-            # Prune fully completed leases
             for k in list(leases):
                 _, cids = leases[k]
                 if all(cid in completed_ids for cid in cids):
@@ -369,71 +437,112 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
             if len(completed_ids) >= len(chunks):
                 break
 
-            leased_flat = {cid for _, cids in leases.values() for cid in cids} | local_leased
-
         # Poll & re-dispatch Kaggle slots
         if args.enable_kaggle:
             for slot in range(1, args.kaggle_slots + 1):
                 kref = f"{args.kaggle_owner}/bfx-vortex-worker-{slot}"
                 if slot in kaggle_active:
-                    st = get_kernel_status(kref)
+                    try:
+                        st = get_kernel_status(kref)
+                    except Exception as exc:  # noqa: BLE001
+                        print(
+                            f"[warn] Kaggle status check failed for slot {slot}: {exc}",
+                            file=sys.stderr,
+                        )
+                        continue
                     if "running" in st or "queued" in st:
                         continue
-                    # Finished or errored -> pull outputs and upload verified chunks
-                    k_out = work_dir / f"kaggle_out_{slot}"
-                    for f in k_out.glob("*"):
-                        f.unlink()
-                    try:
-                        download_kernel_output(kref, k_out)
-                        metas = read_completed_chunk_metadata(k_out)
-                        uploaded_cids: list[str] = []
-                        for cid, meta in metas.items():
-                            pq_f = k_out / f"{cid}.parquet"
-                            meta_f = k_out / f"{cid}.meta.json"
-                            if pq_f.exists() and sha256_file(pq_f) == meta["sha256"]:
-                                upload_checkpoint_files(
-                                    args.repo, args.release_tag, [pq_f, meta_f], chunk_id=cid
-                                )
-                                uploaded_cids.append(cid)
-                        if uploaded_cids:
-                            with lock:
-                                completed_ids.update(uploaded_cids)
-                    except Exception:
-                        pass
+                    _harvest_kaggle_slot(
+                        args.repo,
+                        args.release_tag,
+                        args.kaggle_owner,
+                        slot,
+                        work_dir,
+                        completed_ids,
+                        lock,
+                    )
                     with lock:
                         leases.pop(f"kaggle_{slot}", None)
                     kaggle_active.pop(slot, None)
 
                 with lock:
-                    leased_flat = (
-                        {cid for _, cids in leases.values() for cid in cids} | local_leased
-                    )
+                    leased_flat = _remote_leases_snapshot() | local_leased
                     batch = build_kaggle_batch(chunks, completed_ids, leased_flat, 18.0)
                     if batch:
                         batch_ids = [c.chunk_id for c in batch]
                         leases[f"kaggle_{slot}"] = (time.monotonic() + 2100.0, batch_ids)
                         kaggle_active[slot] = batch_ids
                 if batch:
-                    bundle = build_kaggle_kernel_bundle(
-                        slot, batch, work_dir, owner=args.kaggle_owner
-                    )
-                    push_kernel(bundle, timeout_seconds=1800)
+                    try:
+                        bundle = build_kaggle_kernel_bundle(
+                            slot, batch, work_dir, owner=args.kaggle_owner
+                        )
+                        push_kernel(bundle, timeout_seconds=1800)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[warn] Kaggle push failed for slot {slot}: {exc}", file=sys.stderr)
+                        with lock:
+                            leases.pop(f"kaggle_{slot}", None)
+                        kaggle_active.pop(slot, None)
 
         # Fill GH worker slots (up to max_gh_workers = 19)
         active_gh = _active_gh_worker_runs(args.repo)
-        needed_gh = max(0, args.max_gh_workers - active_gh)
-        for _ in range(needed_gh):
+        if active_gh == 0:
             with lock:
-                leased_flat = {cid for _, cids in leases.values() for cid in cids} | local_leased
-                batch = build_kaggle_batch(chunks, completed_ids, leased_flat, 20.0)
-                if not batch:
+                for k in [key for key in leases if key.startswith("gh_")]:
+                    leases.pop(k, None)
+        if active_gh is not None:
+            needed_gh = max(0, args.max_gh_workers - active_gh)
+            for _ in range(needed_gh):
+                with lock:
+                    leased_flat = _remote_leases_snapshot() | local_leased
+                    batch = build_kaggle_batch(chunks, completed_ids, leased_flat, 20.0)
+                    if not batch:
+                        break
+                    gh_counter += 1
+                    b_ids = [c.chunk_id for c in batch]
+                    leases[f"gh_{gh_counter}"] = (time.monotonic() + 2100.0, b_ids)
+                try:
+                    _dispatch_gh_worker(args.repo, b_ids, args.release_tag)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[warn] Failed dispatching GH worker: {exc}", file=sys.stderr)
+                    with lock:
+                        leases.pop(f"gh_{gh_counter}", None)
                     break
-                gh_counter += 1
-                b_ids = [c.chunk_id for c in batch]
-                leases[f"gh_{gh_counter}"] = (time.monotonic() + 2100.0, b_ids)
-            _dispatch_gh_worker(args.repo, b_ids, args.release_tag)
 
         time.sleep(25.0)
+
+    # Drain active Kaggle slots up to 12 minutes before exiting to avoid orphaning finished chunks
+    drain_until = time.monotonic() + 720.0
+    while args.enable_kaggle and kaggle_active and time.monotonic() < drain_until:
+        for slot in list(kaggle_active):
+            kref = f"{args.kaggle_owner}/bfx-vortex-worker-{slot}"
+            try:
+                st = get_kernel_status(kref)
+            except Exception:  # noqa: BLE001
+                continue
+            if "running" in st or "queued" in st:
+                continue
+            _harvest_kaggle_slot(
+                args.repo,
+                args.release_tag,
+                args.kaggle_owner,
+                slot,
+                work_dir,
+                completed_ids,
+                lock,
+            )
+            kaggle_active.pop(slot, None)
+        if kaggle_active:
+            time.sleep(20.0)
+
+    slots_state_file.write_text(
+        json.dumps({str(k): v for k, v in kaggle_active.items()}, indent=2),
+        encoding="utf-8",
+    )
+    try:
+        upload_checkpoint_files(args.repo, args.release_tag, [slots_state_file])
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] Failed saving kaggle_slots_state.json: {exc}", file=sys.stderr)
 
     local_thread.join(timeout=30.0)
     is_complete = len(completed_ids) >= len(chunks)
@@ -477,15 +586,27 @@ def _write_partitioned_table(
         write_vortex_compact(sub, out_pattern_dir / f"{yr}.vortex")
 
 
-def _load_series_rows_from_chunks(
+def _index_chunk_files_by_series(
     metas: dict[str, dict], raw_dir: Path
-) -> dict[str, list[list]]:
-    by_series: dict[str, list[list]] = {}
+) -> dict[str, list[tuple[Path, str | None]]]:
+    """Index raw chunk Parquet paths by series_id without loading row data into RAM."""
+    by_series: dict[str, list[tuple[Path, str | None]]] = {}
     for cid, meta in sorted(metas.items()):
         pq_path = raw_dir / f"{cid}.parquet"
-        rows = read_raw_chunk_parquet(pq_path, expected_sha256=meta.get("sha256"))
-        by_series.setdefault(meta["series_id"], []).extend(rows)
+        if not pq_path.exists():
+            raise RuntimeError(f"Missing chunk Parquet file for {cid}: {pq_path}")
+        by_series.setdefault(meta["series_id"], []).append((pq_path, meta.get("sha256")))
     return by_series
+
+
+def _load_series_rows(
+    index: dict[str, list[tuple[Path, str | None]]], series_id: str
+) -> list[list]:
+    """Stream raw rows for a single series from its Parquet chunk shards."""
+    rows: list[list] = []
+    for pq_path, expected_sha in index.get(series_id, []):
+        rows.extend(read_raw_chunk_parquet(pq_path, expected_sha256=expected_sha))
+    return rows
 
 
 def cmd_build_lakehouse(args: argparse.Namespace) -> None:
@@ -497,16 +618,29 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
     end_ms = parse_utc_to_ms(args.end_utc) if args.end_utc else floor_completed_minute_ms()
 
     metas = read_completed_chunk_metadata(raw_dir)
+    if args.tasks_manifest:
+        tm = json.loads(Path(args.tasks_manifest).read_text(encoding="utf-8"))
+        expected_ids = [c["chunk_id"] for c in tm.get("chunks", [])]
+        missing = [
+            cid
+            for cid in expected_ids
+            if cid not in metas or not (raw_dir / f"{cid}.parquet").exists()
+        ]
+        if missing:
+            raise RuntimeError(
+                f"Missing incomplete chunks ({len(missing)}): {missing[:10]}"
+            )
+
     meta_list = list(metas.values())
-    rows_by_series = _load_series_rows_from_chunks(metas, raw_dir)
+    chunk_index = _index_chunk_files_by_series(metas, raw_dir)
 
     futures_symbols = set(json.loads(Path(args.futures_json).read_text(encoding="utf-8")))
     discoveries_raw = json.loads(Path(args.discovery_json).read_text(encoding="utf-8"))
     discoveries = {k: SeriesDiscovery.from_dict(v) for k, v in discoveries_raw.items()}
 
-    # Build multi-signal heartbeat
+    # Step 1: Load ONLY the 9 heartbeat series to build exchange_heartbeat_1m, then discard rows
     hb_candles = {
-        sym: {int(r[0]) for r in rows_by_series.get(f"ohlcv:{sym}", [])}
+        sym: {int(r[0]) for r in _load_series_rows(chunk_index, f"ohlcv:{sym}")}
         for sym in HEARTBEAT_CANDLE_SYMBOLS
     }
     hb_stats1 = {}
@@ -517,13 +651,15 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
         else:
             metric, _, fc = key.split(":")
             sid = f"fmetric:{fc}:{metric}"
-        hb_stats1[key] = {int(r[0]) for r in rows_by_series.get(sid, [])}
+        hb_stats1[key] = {int(r[0]) for r in _load_series_rows(chunk_index, sid)}
 
     hb_table = build_exchange_heartbeat(START_2021_MS, end_ms, hb_candles, hb_stats1)
+    del hb_candles, hb_stats1
     _write_partitioned_table(hb_table, out_dir / "data" / "exchange_heartbeat_1m")
     hb_ts = pc.cast(hb_table["ts_utc"], pa.int64()).to_pylist()
     hb_alive = hb_table["exchange_alive"].to_pylist()
     alive_set = {ts for ts, alive in zip(hb_ts, hb_alive, strict=True) if alive}
+    del hb_table, hb_ts, hb_alive
 
     anomalies: dict[str, int] = {}
 
@@ -531,28 +667,34 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
         for k, v in src.items():
             anomalies[k] = anomalies.get(k, 0) + v
 
+    # Step 2: Stream and clean one series/pair at a time to keep RAM bounded
     for pair in TRADING_PAIRS:
         sid = f"ohlcv:{pair.symbol}"
         disc = discoveries.get(sid)
+        raw_c = _load_series_rows(chunk_index, sid)
         res = clean_candles_1m(
-            rows_by_series.get(sid, []),
+            raw_c,
             disc.earliest_ms if disc else None,
             end_ms,
             alive_set,
             covered_minutes_from_chunks(meta_list, sid),
         )
+        del raw_c
         _merge_anom(res.anomalies)
         _write_partitioned_table(res.table, out_dir / "data" / "ohlcv_1m" / pair.slug)
 
         if pair.margin_eligible:
             lsid, rsid = f"pos:{pair.symbol}:long", f"pos:{pair.symbol}:short"
+            l_rows = _load_series_rows(chunk_index, lsid)
+            r_rows = _load_series_rows(chunk_index, rsid)
             pres = clean_positions_1m(
-                rows_by_series.get(lsid, []),
-                rows_by_series.get(rsid, []),
+                l_rows,
+                r_rows,
                 end_ms,
                 covered_minutes_from_chunks(meta_list, lsid),
                 covered_minutes_from_chunks(meta_list, rsid),
             )
+            del l_rows, r_rows
             _merge_anom(pres.anomalies)
             _write_partitioned_table(pres.table, out_dir / "data" / "positions_1m" / pair.slug)
 
@@ -560,57 +702,68 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
         for agg in FUNDING_AGGREGATIONS:
             sid = f"frate:{fc}:{agg.slug}"
             disc = discoveries.get(sid)
+            raw_f = _load_series_rows(chunk_index, sid)
             fres = clean_candles_1m(
-                rows_by_series.get(sid, []),
+                raw_f,
                 disc.earliest_ms if disc else None,
                 end_ms,
                 alive_set,
                 covered_minutes_from_chunks(meta_list, sid),
             )
+            del raw_f
             _merge_anom(fres.anomalies)
             _write_partitioned_table(
                 fres.table, out_dir / "data" / "funding_rates_1m" / fc / agg.slug
             )
 
         fsid, csid = f"fmetric:{fc}:funding.size", f"fmetric:{fc}:credits.size"
+        f_rows = _load_series_rows(chunk_index, fsid)
+        c_rows = _load_series_rows(chunk_index, csid)
         fmres = clean_funding_metrics_1m(
-            rows_by_series.get(fsid, []),
-            rows_by_series.get(csid, []),
+            f_rows,
+            c_rows,
             end_ms,
             covered_minutes_from_chunks(meta_list, fsid),
             covered_minutes_from_chunks(meta_list, csid),
         )
+        del f_rows, c_rows
         _merge_anom(fmres.anomalies)
         _write_partitioned_table(fmres.table, out_dir / "data" / "funding_metrics_1m" / fc)
 
         hsid = f"funding_stats:{fc}"
+        h_rows = _load_series_rows(chunk_index, hsid)
         hres = clean_funding_stats_1h(
-            rows_by_series.get(hsid, []),
+            h_rows,
             end_ms,
             covered_minutes_from_chunks(meta_list, hsid),
         )
+        del h_rows
         _merge_anom(hres.anomalies)
         _write_partitioned_table(hres.table, out_dir / "data" / "funding_stats_1h" / fc)
 
     for fc, pair_sym in PAIR_CREDITS_COMBINATIONS:
         sid = f"fcred:{fc}:{pair_sym}"
         disc = discoveries.get(sid)
+        c_rows = _load_series_rows(chunk_index, sid)
         cres = clean_pair_credits_1m(
-            rows_by_series.get(sid, []),
+            c_rows,
             disc.earliest_ms if disc else None,
             end_ms,
             covered_minutes_from_chunks(meta_list, sid),
         )
+        del c_rows
         _merge_anom(cres.anomalies)
         _write_partitioned_table(
             cres.table, out_dir / "data" / "funding_pair_credits_1m" / fc / symbol_to_slug(pair_sym)
         )
 
+    liq_rows = _load_series_rows(chunk_index, "liquidations:global")
     liq_res = clean_liquidations(
-        rows_by_series.get("liquidations:global", []),
+        liq_rows,
         futures_symbols=futures_symbols,
         target_symbols=TARGET_PAIR_SYMBOLS,
     )
+    del liq_rows
     _merge_anom(liq_res.anomalies)
     _write_partitioned_table(liq_res.table, out_dir / "data" / "liquidations")
 
@@ -708,11 +861,12 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     if dataset_exists(dataset_ref) and not args.skip_download:
         download_dataset_files(dataset_ref, staging_dir)
 
-    # Verify baseline historical files exist cleanly before touching anything
+    # Verify SHA256 of ALL downloaded files against baseline manifest before modifying anything
     pre_errs = validate_zero_loss_upgrade(
         prev_manifest,
         build_dataset_manifest(staging_dir, now_ms, "baseline-check"),
         staging_dir,
+        active_year=9999,
     )
     if pre_errs:
         raise RuntimeError("Existing dataset baseline failed verification:\n" + "\n".join(pre_errs))
@@ -722,6 +876,9 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     if overlap_start_ms >= now_ms:
         print("Already up to date.")
         return
+
+    # Extra 60s slack for funding_stats so :04:45Z snapshots snapping to :05:00Z are captured
+    fstats_start_ms = max(START_2021_MS, overlap_start_ms - MINUTE_MS)
 
     # Fetch delta concurrently across the 3 independent rate buckets (candles, stats_group, liqs)
     delta_rows: dict[str, list[list]] = {}
@@ -738,7 +895,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
                         client, bucket, path, overlap_start_ms, now_ms + 1
                     )
                 elif fam == "funding_stats":
-                    rows = fetch_funding_stats_reverse(client, path, overlap_start_ms, now_ms + 1)
+                    rows = fetch_funding_stats_reverse(client, path, fstats_start_ms, now_ms + 1)
                 else:
                     rows = fetch_liquidations_forward(client, overlap_start_ms, now_ms + 1).rows
                 with delta_lock:
@@ -809,6 +966,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     hb_alive = hb_delta["exchange_alive"].to_pylist()
     alive_set = {ts for ts, a in zip(hb_ts, hb_alive, strict=True) if a}
     delta_cov = [(overlap_start_ms, now_ms + 1)]
+    fstats_cov = [(fstats_start_ms, now_ms + 1)]
 
     def _splice_partitioned(table: pa.Table, base_dir: Path) -> None:
         for yr, sub in partition_table_by_year(table).items():
@@ -872,7 +1030,7 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
         hres = clean_funding_stats_1h(
             delta_rows[f"funding_stats:{fc}"],
             now_ms,
-            delta_cov,
+            fstats_cov,
             start_ms=overlap_start_ms,
         )
         _splice_partitioned(hres.table, staging_dir / "data" / "funding_stats_1h" / fc)
@@ -886,7 +1044,6 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
             staging_dir / "data" / "funding_pair_credits_1m" / fc / symbol_to_slug(pair_sym),
         )
 
-    # Liquidations: merge overlap carefully within affected year(s) & dedup cleanly
     liq_delta = clean_liquidations(
         delta_rows["liquidations:global"],
         futures_symbols=futures_symbols,
@@ -981,6 +1138,7 @@ def build_parser() -> argparse.ArgumentParser:
     bl.add_argument("--raw-dir", required=True)
     bl.add_argument("--download-repo", default=None)
     bl.add_argument("--release-tag", default="checkpoints-v1")
+    bl.add_argument("--tasks-manifest", default=None)
     bl.add_argument("--discovery-json", required=True)
     bl.add_argument("--futures-json", required=True)
     bl.add_argument("--out-dir", required=True)

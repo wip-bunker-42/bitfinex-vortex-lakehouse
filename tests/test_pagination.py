@@ -84,3 +84,24 @@ def test_funding_stats_reverse_end_pagination() -> None:
     assert [r[0] for r in rows] == [8000, 5000, 2000]
     assert client.requests[1][2]["end"] == 4999
     assert client.requests[2][2]["end"] == 1999
+
+
+def test_liquidations_min_ts_below_cursor_max_ts_eq_cursor_does_not_loop() -> None:
+    calls = 0
+
+    def handler(_b, _p, params):
+        nonlocal calls
+        calls += 1
+        assert calls <= 3, "Infinite loop detected in liquidation pagination"
+        if params["start"] == 5000:
+            return [
+                [["pos", 1, 4999, None, "tBTCUSD", 1.0, 30000.0, None, 1, 1, None, None]],
+                [["pos", 2, 5000, None, "tBTCUSD", 2.0, 30000.0, None, 1, 1, None, None]],
+            ]
+        return []
+
+    client = StubClient(handler)
+    res = fetch_liquidations_forward(client, 5000, 9000, limit=2)
+    assert res.ms_overflow_warnings == 1
+    assert client.requests[1][2]["start"] == 5001
+
