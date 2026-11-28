@@ -62,6 +62,22 @@ def get_authenticated_kaggle_owner() -> str:
     return str(api.get_config_value(api.CONFIG_NAME_USER) or "")
 
 
+def list_owned_dataset_versions(refs: set[str]) -> dict[str, int]:
+    """Read current version hints for the requested private datasets in one paged listing."""
+    api = _authenticated_kaggle_api()
+    versions = {}
+    page_token = None
+    while True:
+        page = api.dataset_list_with_response(mine=True, page_size=100, page_token=page_token)
+        versions.update({
+            dataset.ref: dataset.current_version_number for dataset in page.datasets
+            if dataset.ref in refs and dataset.current_version_number > 0
+        })
+        page_token = page.next_page_token
+        if not page_token or refs.issubset(versions):
+            return versions
+
+
 def _command_http_status(exc: subprocess.CalledProcessError) -> int | None:
     diagnostic = f"{exc.stderr or ''}\n{exc.stdout or ''}"
     match = re.search(

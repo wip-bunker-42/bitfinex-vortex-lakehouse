@@ -5,6 +5,7 @@ import pytest
 
 @pytest.fixture
 def fake_kaggle(monkeypatch):
+    from bfx_lakehouse import kaggle_backfill_checkpoints as backfill
     from bfx_lakehouse import kaggle_checkpoint_store as module
 
     datasets = {}
@@ -13,6 +14,9 @@ def fake_kaggle(monkeypatch):
     def version(ref, *, allow_create):
         assert allow_create
         return len(datasets.get(ref, [])) or None
+
+    def list_versions(refs):
+        return {ref: len(datasets[ref]) for ref in refs if ref in datasets}
 
     def publish(staging, _message, *, create_if_missing):
         metadata = json.loads((staging / "dataset-metadata.json").read_bytes())
@@ -37,6 +41,7 @@ def fake_kaggle(monkeypatch):
     monkeypatch.setattr(module, "publish_dataset_version", publish)
     monkeypatch.setattr(module, "wait_for_dataset_ready", wait)
     monkeypatch.setattr(module, "download_dataset_file", download)
+    monkeypatch.setattr(backfill, "list_owned_dataset_versions", list_versions)
     return module, datasets, downloads
 
 
@@ -121,6 +126,46 @@ def test_checkpoint_upload_retries_an_explicit_throttle(tmp_path, fake_kaggle, m
     assert store.put({path.name: path}) == 1
     assert len(hits) == 2 and len(waits) == 1 and waits[0] >= 30
     assert len(datasets[store.ref]) == 1
+
+
+def test_backfill_poll_lists_shards_once_and_downloads_only_new_indexes(
+    tmp_path, fake_kaggle, monkeypatch,
+):
+    from bfx_lakehouse import kaggle_backfill_checkpoints as backfill
+
+    module, _, downloads = fake_kaggle
+    ref = "owner/checkpoints-job"
+    writer = backfill.worker_checkpoint_store(ref, 1)
+    sample = tmp_path / "sample.parquet"
+    sample.write_bytes(b"first")
+    writer.put({sample.name: sample})
+    reader = backfill.KaggleBackfillCheckpoints(ref, github_slots=3)
+    calls = []
+    versions = {writer.ref: 1}
+
+    def list_versions(refs):
+        calls.append(refs)
+        return dict(versions)
+
+    def unexpected_status(*_args, **_kwargs):
+        pytest.fail("Routine polling made a per-shard status request")
+
+    monkeypatch.setattr(backfill, "list_owned_dataset_versions", list_versions)
+    with monkeypatch.context() as patch:
+        downloads.clear()
+        patch.setattr(module, "current_dataset_version", unexpected_status)
+        assert reader.poll() == {sample.name}
+        assert reader.poll() == {sample.name}
+        versions.clear()  # An eventually consistent listing must keep the verified index.
+        assert reader.poll() == {sample.name}
+        assert calls == [{store.ref for store in reader.stores}] * 3
+        assert downloads == [(1, module.INDEX_NAME)]
+
+    sample.write_bytes(b"second")
+    writer.put({sample.name: sample})
+    versions[writer.ref] = 2
+    assert reader.poll() == {sample.name}
+    assert reader.github[1].version == 2
 
 
 def test_backfill_resumes_and_assembles_from_kaggle(tmp_path, fake_kaggle, monkeypatch):

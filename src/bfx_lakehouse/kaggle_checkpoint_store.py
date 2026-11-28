@@ -77,11 +77,15 @@ class KaggleCheckpointStore:
             raise ValueError(f"Invalid checkpoint receipt index for {self.ref}/{version}")
         return files, receipts
 
-    def refresh(self) -> None:
+    def refresh(self, listed_version: int | None = None) -> None:
+        """Update from an exact version. Listing hints may lag the verified index."""
         with self._lock:
-            version = current_dataset_version(self.ref, allow_create=True) or 0
-            if version < self.version:
-                raise RuntimeError(f"Kaggle checkpoint version went backwards for {self.ref}")
+            if listed_version is None:
+                version = current_dataset_version(self.ref, allow_create=True) or 0
+                if version < self.version:
+                    raise RuntimeError(f"Kaggle checkpoint version went backwards for {self.ref}")
+            else:
+                version = listed_version
             if version > self.version:
                 self.files, self.receipts = self._read_index(version)
                 self.version = version

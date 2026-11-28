@@ -14,6 +14,7 @@ from bfx_lakehouse.checkpoint import (
 )
 from bfx_lakehouse.chunks import ChunkSpec
 from bfx_lakehouse.kaggle_checkpoint_store import KaggleCheckpointStore
+from bfx_lakehouse.kaggle_ops import list_owned_dataset_versions
 
 GITHUB_CHECKPOINT_SLOTS = 19
 
@@ -49,19 +50,14 @@ class KaggleBackfillCheckpoints:
             slot: worker_checkpoint_store(ref, slot) for slot in range(1, github_slots + 1)
         }
         self.stores = [self.local, self.kaggle, *self.github.values()]
-        self._polled = False
-        self._offset = 0
 
     def poll(self, *, all_stores: bool = False) -> set[str]:
-        if all_stores or not self._polled:
-            targets = self.stores
-        else:
-            count = min(6, len(self.stores))
-            targets = (self.stores * 2)[self._offset:self._offset + count]
-            self._offset = (self._offset + count) % len(self.stores)
+        hints: dict[str, int] = {}
+        if not all_stores:
+            hints = list_owned_dataset_versions({store.ref for store in self.stores})
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(KaggleCheckpointStore.refresh, targets))
-        self._polled = True
+            versions = [None if all_stores else hints.get(store.ref, 0) for store in self.stores]
+            list(pool.map(KaggleCheckpointStore.refresh, self.stores, versions))
         return {name for store in self.stores for name in store.files}
 
     def _sources(self, chunks: list[ChunkSpec]) -> dict[str, tuple[KaggleCheckpointStore, dict]]:
