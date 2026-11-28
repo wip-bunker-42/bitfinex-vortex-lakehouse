@@ -62,6 +62,71 @@ def test_duplicate_accepts_verified_legacy_receipt_with_extra_priority(tmp_path,
     assert json.loads(release[tag, meta.name]) == first
 
 
+def test_release_upload_waits_for_github_primary_quota_reset(monkeypatch):
+    upload = ["gh", "release", "upload", "run", "-R", "owner/repo", "receipt.json"]
+    attempts = []
+    waits = []
+
+    def gh(args, *, check=False, **_kwargs):
+        if args[:3] == ["gh", "api", "rate_limit"]:
+            return subprocess.CompletedProcess(args, 0, "[0, 1090]", "")
+        assert args == upload
+        attempts.append(args)
+        if len(attempts) == 1:
+            result = subprocess.CompletedProcess(
+                args, 1, "", "gh: API rate limit exceeded for installation ID (HTTP 403)"
+            )
+            if check:
+                result.check_returncode()
+            return result
+        return subprocess.CompletedProcess(args, 0, "uploaded", "")
+
+    monkeypatch.setattr(checkpoint.subprocess, "run", gh)
+    monkeypatch.setattr(checkpoint.time, "time", lambda: 1000)
+    monkeypatch.setattr(checkpoint.time, "sleep", waits.append)
+    assert checkpoint._run_gh(upload[1:]) == "uploaded"
+    assert len(attempts) == 2
+    assert waits == [92]
+
+
+def test_github_api_respects_secondary_retry_after_without_retrying_a_permission_error(
+    monkeypatch,
+):
+    command = ["gh", "api", "-i", "repos/owner/repo/releases"]
+    responses = iter([
+        ("HTTP/2 429 Too Many Requests\nRetry-After: 121\n\n{}", "gh: (HTTP 429)"),
+        ("", "gh: Resource not accessible by integration (HTTP 403)"),
+    ])
+    waits = []
+
+    def gh(args, *, check=False, **_kwargs):
+        assert args == command
+        stdout, stderr = next(responses)
+        result = subprocess.CompletedProcess(args, 1, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+
+    monkeypatch.setattr(checkpoint.subprocess, "run", gh)
+    monkeypatch.setattr(checkpoint.time, "sleep", waits.append)
+    with pytest.raises(subprocess.CalledProcessError, match="Resource not accessible"):
+        checkpoint._run_gh(command[1:])
+    assert waits == [121]
+
+
+def test_coordinator_preserves_github_quota_for_workers_already_running(monkeypatch):
+    budgets = iter(["[151, 1090]", "[120, 1090]"])
+
+    def gh(args, **_kwargs):
+        assert args[:3] == ["gh", "api", "rate_limit"]
+        return subprocess.CompletedProcess(args, 0, next(budgets), "")
+
+    monkeypatch.setattr(checkpoint.subprocess, "run", gh)
+    monkeypatch.setattr(checkpoint.time, "time", lambda: 1000)
+    assert checkpoint.github_quota_pause_seconds() == 0
+    assert checkpoint.github_quota_pause_seconds() == 92
+
+
 def test_manifest_download_retries_and_reuses_verified_public_assets(tmp_path, monkeypatch):
     parquet, meta = checkpoint.write_raw_chunk_parquet(CHUNK, [[1, 9]], tmp_path / "source")
     tag = checkpoint.checkpoint_shard_tag("run", CHUNK.chunk_id)

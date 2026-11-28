@@ -6,6 +6,7 @@ import argparse
 import datetime as dt
 import json
 import math
+import os
 import subprocess
 import sys
 import threading
@@ -40,6 +41,7 @@ from bfx_lakehouse.checkpoint import (
     download_release_asset_matches,
     ensure_checkpoint_release,
     ensure_named_release,
+    github_quota_pause_seconds,
     read_completed_chunk_metadata,
     read_partial_chunk_state,
     read_raw_chunk_parquet,
@@ -891,6 +893,14 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     poll_sleep = base_poll_sleep
 
     while time.monotonic() < deadline:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pause = github_quota_pause_seconds()
+            if pause:
+                wait = min(pause, max(0, deadline - time.monotonic()))
+                print(f"[warn] Pausing new assignments for GitHub API quota ({wait:.0f}s)",
+                      file=sys.stderr)
+                time.sleep(wait)
+                continue
         try:
             assets = poller.poll()
             remote_done = poller.verified_completed(chunks, work_dir / "receipts", assets=assets)

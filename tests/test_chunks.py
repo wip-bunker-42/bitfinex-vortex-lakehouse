@@ -156,6 +156,7 @@ def test_list_checkpoint_assets_raises_on_api_error_and_caches_etag(
         return SimpleNamespace(returncode=1, stdout="", stderr="API rate limit exceeded")
 
     monkeypatch.setattr("bfx_lakehouse.checkpoint.subprocess.run", fail_run)
+    monkeypatch.setattr("bfx_lakehouse.checkpoint.time.sleep", lambda _seconds: None)
     with pytest.raises(RuntimeError, match="rate limit|Failed"):
         list_checkpoint_assets("wip-bunker-42/repo", "checkpoints-v1")
 

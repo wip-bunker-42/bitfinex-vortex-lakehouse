@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -189,13 +190,84 @@ def read_completed_chunk_metadata(meta_dir: Path) -> dict[str, dict]:
     return completed
 
 
-def _run_gh(args: list[str]) -> str:
+class GitHubCommandError(subprocess.CalledProcessError):
+    def __str__(self) -> str:
+        return f"{super().__str__()} {self.stderr or ''}".strip()
+
+
+def _github_core_budget() -> tuple[int, int] | None:
     proc = subprocess.run(
-        ["gh", *args],
-        check=True,
+        ["gh", "api", "rate_limit", "--jq", ".resources.core | [.remaining, .reset]"],
         capture_output=True,
         text=True,
     )
+    if proc.returncode == 0:
+        try:
+            remaining, reset = json.loads(proc.stdout)
+        except (ValueError, TypeError):
+            return None
+        if type(remaining) is int and type(reset) is int:
+            return remaining, reset
+    return None
+
+
+def _seconds_until_reset(reset: int) -> int:
+    return max(0, reset - int(time.time()) + 2)
+
+
+def github_quota_pause_seconds() -> int:
+    """Keep a reserve of API requests for workers that already have assignments."""
+    budget = _github_core_budget()
+    return _seconds_until_reset(budget[1]) if budget and budget[0] <= 150 else 0
+
+
+def _github_retry_delay(proc: subprocess.CompletedProcess[str], attempt: int) -> int:
+    status, headers, body = _split_http_headers_body(proc.stdout or "")
+    diagnostic = f"{proc.stderr or ''} {body}".lower()
+    if status is None:
+        match = re.search(r"\(http (\d{3})\)", diagnostic)
+        status = int(match.group(1)) if match else None
+    retry_after = headers.get("retry-after", "")
+    exhausted = headers.get("x-ratelimit-remaining") == "0"
+    limited = status == 429 or (
+        status in {None, 403}
+        and (exhausted or retry_after.isdigit() or re.search(r"rate[ -]limit", diagnostic))
+    )
+    if limited:
+        reset = headers.get("x-ratelimit-reset", "")
+        delay = int(retry_after) if retry_after.isdigit() else 0
+        if exhausted and reset.isdigit():
+            return max(1, delay, _seconds_until_reset(int(reset)))
+        if retry_after.isdigit():
+            return max(1, delay)
+        if "secondary" not in diagnostic:
+            budget = _github_core_budget()
+            if budget and budget[0] == 0:
+                return max(1, _seconds_until_reset(budget[1]))
+        return 60 * 2**attempt
+    if status in {408, 500, 502, 503, 504}:
+        return 2**attempt
+    return 0
+
+
+def _gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
+    stop = time.monotonic() + 15 * 60
+    for attempt in range(4):
+        proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if proc.returncode == 0 or attempt == 3:
+            return proc
+        delay = _github_retry_delay(proc, attempt)
+        if not delay or time.monotonic() + delay > stop:
+            return proc
+        print(f"[warn] Temporary GitHub error. Retrying in {delay}s.", file=sys.stderr)
+        time.sleep(delay)
+    raise AssertionError("GitHub command retry loop exhausted")
+
+
+def _run_gh(args: list[str]) -> str:
+    proc = _gh_process(args)
+    if proc.returncode:
+        raise GitHubCommandError(proc.returncode, proc.args, proc.stdout, proc.stderr)
     return proc.stdout
 
 
@@ -225,11 +297,7 @@ def ensure_checkpoint_release(repo: str, tag: str = "checkpoints-v1") -> None:
 
 
 def ensure_named_release(repo: str, tag: str, notes: str) -> None:
-    check = subprocess.run(
-        ["gh", "release", "view", tag, "-R", repo, "--json", "tagName"],
-        capture_output=True,
-        text=True,
-    )
+    check = _gh_process(["release", "view", tag, "-R", repo, "--json", "tagName"])
     if check.returncode == 0:
         return
     if "release not found" not in check.stderr.lower():
@@ -287,11 +355,7 @@ class CheckpointPoller:
         cached = self._rel_ids.get(rel_tag)
         if cached is not None:
             return cached
-        id_proc = subprocess.run(
-            ["gh", "api", f"repos/{self.repo}/releases/tags/{rel_tag}", "--jq", ".id"],
-            capture_output=True,
-            text=True,
-        )
+        id_proc = _gh_process(["api", f"repos/{self.repo}/releases/tags/{rel_tag}", "--jq", ".id"])
         rel_id = id_proc.stdout.strip()
         if id_proc.returncode != 0 or not rel_id:
             diagnostic = id_proc.stderr.lower()
@@ -312,10 +376,10 @@ class CheckpointPoller:
             key = (rel_tag, page)
             cached = self._pages.get(key)
             target = f"repos/{self.repo}/releases/{rel_id}/assets?per_page=100&page={page}"
-            cmd = ["gh", "api", "-i", target]
+            cmd = ["api", "-i", target]
             if cached and cached[0]:
                 cmd.extend(["-H", f"If-None-Match: {cached[0]}"])
-            result = subprocess.run(cmd, capture_output=True, text=True)
+            result = _gh_process(cmd)
             status, headers, body = _split_http_headers_body(result.stdout)
             if status == 304 and cached is not None:
                 assets = cached[1]
@@ -656,9 +720,8 @@ def download_partial_chunk_asset(repo: str, tag: str, chunk_id: str, dest_dir: P
     """Best-effort download of <chunk_id>.part.* from its shard release, raising on real errors."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     rel_tag = checkpoint_shard_tag(tag, chunk_id)
-    proc = subprocess.run(
+    proc = _gh_process(
         [
-            "gh",
             "release",
             "download",
             rel_tag,
@@ -670,8 +733,6 @@ def download_partial_chunk_asset(repo: str, tag: str, chunk_id: str, dest_dir: P
             "-p",
             f"{chunk_id}.part.*",
         ],
-        capture_output=True,
-        text=True,
     )
     if proc.returncode != 0:
         err = (proc.stderr or "").lower()
@@ -689,7 +750,7 @@ def download_checkpoint_assets(
         cmd = ["release", "download", rel_tag, "-R", repo, "-D", str(dest_dir), "--clobber"]
         if pattern:
             cmd.extend(["-p", pattern])
-        proc = subprocess.run(["gh", *cmd], capture_output=True, text=True)
+        proc = _gh_process(cmd)
         if proc.returncode != 0:
             err = (proc.stderr or "").lower()
             if "no assets" in err or "release not found" in err:
@@ -701,12 +762,9 @@ def download_checkpoint_assets(
 def download_release_asset_matches(repo: str, tag: str, dest_dir: Path, pattern: str) -> None:
     """Download matching files from one release, distinguishing missing assets from API errors."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        ["gh", "release", "download", tag, "-R", repo, "-D", str(dest_dir), "-p", pattern,
-         "--clobber"],
-        capture_output=True,
-        text=True,
-    )
+    result = _gh_process([
+        "release", "download", tag, "-R", repo, "-D", str(dest_dir), "-p", pattern, "--clobber",
+    ])
     if result.returncode and not any(
         message in result.stderr.lower() for message in ("no assets", "release not found")
     ):
