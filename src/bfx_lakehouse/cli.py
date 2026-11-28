@@ -47,6 +47,7 @@ from bfx_lakehouse.checkpoint import (
     read_raw_chunk_parquet,
     sha256_file,
     upload_checkpoint_files,
+    validate_complete_receipt,
     write_partial_chunk_parquet,
     write_raw_chunk_parquet,
 )
@@ -74,6 +75,13 @@ from bfx_lakehouse.discovery import (
 )
 from bfx_lakehouse.heartbeat import MINUTE_MS, build_exchange_heartbeat, covered_minutes_from_chunks
 from bfx_lakehouse.http_client import BitfinexClient, BucketRateLimitedError, RotateIPSignal
+from bfx_lakehouse.kaggle_backfill_checkpoints import (
+    GITHUB_CHECKPOINT_SLOTS,
+    KaggleBackfillCheckpoints,
+    save_worker_batch,
+    worker_checkpoint_store,
+)
+from bfx_lakehouse.kaggle_checkpoint_store import KaggleCheckpointStore
 from bfx_lakehouse.kaggle_ops import (
     DEFAULT_DATASET_OWNER,
     DEFAULT_DATASET_SLUG,
@@ -443,7 +451,7 @@ def _validate_frozen_backfill_scope(
 
 
 def cmd_prepare_backfill(args: argparse.Namespace) -> None:
-    """Freeze a release's backfill window before discovery and resume only matching requests."""
+    """Freeze the backfill window before discovery and resume matching requests."""
     start = parse_utc_to_ms(args.start_utc)
     requested_end = parse_utc_to_ms(args.end_utc) if args.end_utc else None
     if requested_end is not None and requested_end <= start:
@@ -455,9 +463,15 @@ def cmd_prepare_backfill(args: argparse.Namespace) -> None:
     manifest_file = work_dir / "tasks_manifest.json"
     discovery_file = work_dir / "discovery.json"
     futures_file = work_dir / "futures_symbols.json"
-    ensure_named_release(repo, tag, "Backfill checkpoints")
-    for path in (scope_file, manifest_file, discovery_file, futures_file):
-        download_release_asset_matches(repo, tag, work_dir, path.name)
+    names = (scope_file, manifest_file, discovery_file, futures_file)
+    dataset = getattr(args, "checkpoint_dataset", None)
+    store = KaggleCheckpointStore(dataset) if dataset else None
+    if store:
+        store.restore(work_dir, names={path.name for path in names})
+    else:
+        ensure_named_release(repo, tag, "Backfill checkpoints")
+        for path in names:
+            download_release_asset_matches(repo, tag, work_dir, path.name)
 
     if scope_file.exists():
         scope = json.loads(scope_file.read_text(encoding="utf-8"))
@@ -483,7 +497,10 @@ def cmd_prepare_backfill(args: argparse.Namespace) -> None:
     start_ms, end_ms = _validate_frozen_backfill_scope(scope, start, requested_end)
     if not scope_file.exists():
         scope_file.write_text(json.dumps(scope, indent=2), encoding="utf-8")
-        upload_checkpoint_files(repo, tag, [scope_file])
+        if store:
+            store.put({scope_file.name: scope_file})
+        else:
+            upload_checkpoint_files(repo, tag, [scope_file])
 
     if manifest_file.exists():
         plan = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -501,16 +518,30 @@ def cmd_prepare_backfill(args: argparse.Namespace) -> None:
         for path in (discovery_file, futures_file):
             if not path.exists():
                 (discovery_dir / path.name).replace(path)
-                upload_checkpoint_files(repo, tag, [path])
+                if store is None:
+                    upload_checkpoint_files(repo, tag, [path])
     cmd_plan_backfill(argparse.Namespace(
         discovery=str(discovery_file), start_utc=str(start_ms), end_utc=str(end_ms),
         out=str(manifest_file),
     ))
-    upload_checkpoint_files(repo, tag, [manifest_file])
+    if store:
+        store.put({path.name: path for path in (manifest_file, discovery_file, futures_file)})
+    else:
+        upload_checkpoint_files(repo, tag, [manifest_file])
 
 
 def cmd_run_worker(args: argparse.Namespace) -> None:
-    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    manifest_path = Path(args.manifest)
+    out_dir = Path(args.out_dir)
+    dataset = getattr(args, "checkpoint_dataset", None)
+    if dataset:
+        if args.release_repo or not args.checkpoint_slot or not args.chunk_ids:
+            raise ValueError("Kaggle workers require a checkpoint slot and assigned chunks")
+        plan = KaggleCheckpointStore(dataset)
+        restored = plan.restore(manifest_path.parent, names={manifest_path.name})
+        if manifest_path.name not in restored:
+            raise RuntimeError("Tasks manifest is missing from Kaggle")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     all_chunks = [ChunkSpec.from_dict(c) for c in manifest["chunks"]]
     if args.chunk_ids:
         wanted = {x.strip() for x in args.chunk_ids.split(",") if x.strip()}
@@ -524,7 +555,33 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
         chunks = all_chunks
 
     completed_ids: set[str] = set()
-    if args.release_repo:
+    worker_store = worker_checkpoint_store(dataset, args.checkpoint_slot) if dataset else None
+    if worker_store:
+        worker_store.refresh()
+        for chunk in chunks:
+            receipt = worker_store.receipts.get(f"{chunk.chunk_id}.meta.json")
+            payload = worker_store.files.get(f"{chunk.chunk_id}.parquet")
+            if receipt and payload:
+                meta = validate_complete_receipt(json.loads(receipt), chunk)
+                if meta["sha256"] != payload[1]:
+                    raise ValueError(f"Conflicting Kaggle checkpoint for {chunk.chunk_id}")
+                completed_ids.add(chunk.chunk_id)
+        remaining = {chunk.chunk_id for chunk in chunks} - completed_ids
+        partial_names = {
+            f"{cid}{suffix}" for cid in remaining for suffix in (".part.parquet", ".part.meta.json")
+        }
+        worker_store.restore(out_dir, names=partial_names)
+        resume = getattr(args, "resume_kaggle_partials", None)
+        if resume:
+            KaggleCheckpointStore(f"{dataset}-notebooks").restore(
+                out_dir, names={
+                    f"{cid}{suffix}"
+                    for cid in remaining & set(resume.split(","))
+                    if not (out_dir / f"{cid}.part.meta.json").exists()
+                    for suffix in (".part.parquet", ".part.meta.json")
+                },
+            )
+    elif args.release_repo:
         poller = CheckpointPoller(
             args.release_repo,
             args.release_tag,
@@ -532,15 +589,16 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
         )
         completed_ids = poller.verified_completed(chunks, Path(args.out_dir) / "receipts")
 
-    res = _run_worker_loop(
-        chunks=chunks,
-        out_dir=Path(args.out_dir),
-        release_repo=args.release_repo,
-        release_tag=args.release_tag,
-        max_minutes=args.max_minutes,
-        completed_ids=completed_ids,
-    )
-    (Path(args.out_dir) / "worker_result.json").write_text(
+    try:
+        res = _run_worker_loop(
+            chunks=chunks, out_dir=out_dir,
+            release_repo=args.release_repo, release_tag=args.release_tag,
+            max_minutes=args.max_minutes, completed_ids=completed_ids,
+        )
+    finally:
+        if worker_store:
+            save_worker_batch(worker_store, out_dir, chunks)
+    (out_dir / "worker_result.json").write_text(
         json.dumps(res, indent=2), encoding="utf-8"
     )
 
@@ -609,6 +667,8 @@ def _reconcile_github_leases(
 
 def _dispatch_gh_worker(
     repo: str, chunk_ids: list[str], release_tag: str, lease_id: str,
+    *, checkpoint_dataset: str | None = None, checkpoint_slot: int | None = None,
+    resume_kaggle_partials: set[str] | None = None,
 ) -> int | None:
     payload = {
         "ref": "main",
@@ -616,6 +676,12 @@ def _dispatch_gh_worker(
             "chunk_ids": ",".join(chunk_ids), "release_tag": release_tag, "lease_id": lease_id,
         },
     }
+    if checkpoint_dataset:
+        del payload["inputs"]["release_tag"]
+        payload["inputs"].update(
+            checkpoint_dataset=checkpoint_dataset, checkpoint_slot=str(checkpoint_slot),
+            resume_kaggle_partials=",".join(sorted(resume_kaggle_partials or set())),
+        )
     proc = subprocess.run(
         [
             "gh",
@@ -671,6 +737,7 @@ def _harvest_kaggle_slot(
     resume_on_github: set[str] | None = None,
     attempt_id: str | None = None,
     expected_chunks: dict[str, ChunkSpec] | None = None,
+    checkpoint_store: KaggleCheckpointStore | None = None,
 ) -> bool:
     """Download completed & partial chunks from a finished Kaggle run and persist checkpoints."""
     kref = f"{kaggle_owner}/bfx-vortex-worker-{slot}"
@@ -682,6 +749,7 @@ def _harvest_kaggle_slot(
         download_kernel_output(kref, k_out, version=version)
         metas = read_completed_chunk_metadata(k_out)
         uploaded_cids: list[str] = []
+        batch: dict[str, Path] = {}
         summary_path = k_out / "worker_summary.json"
         if not summary_path.is_file():
             raise RuntimeError("Kaggle output is missing the worker summary")
@@ -702,7 +770,10 @@ def _harvest_kaggle_slot(
             meta_f = k_out / f"{cid}.meta.json"
             if not pq_f.is_file() or sha256_file(pq_f) != meta["sha256"]:
                 raise RuntimeError(f"Kaggle checkpoint payload failed verification for {cid}")
-            upload_checkpoint_files(repo, release_tag, [pq_f, meta_f], chunk_id=cid)
+            if checkpoint_store:
+                batch.update({pq_f.name: pq_f, meta_f.name: meta_f})
+            else:
+                upload_checkpoint_files(repo, release_tag, [pq_f, meta_f], chunk_id=cid)
             uploaded_cids.append(cid)
         # Also rescue any mid-chunk .part.* progress written before 429 or deadline
         for part_meta in sorted(k_out.glob("*.part.meta.json")):
@@ -713,11 +784,16 @@ def _harvest_kaggle_slot(
             pmeta = json.loads(part_meta.read_text(encoding="utf-8"))
             if not part_pq.is_file() or sha256_file(part_pq) != pmeta.get("sha256"):
                 raise RuntimeError(f"Kaggle partial checkpoint failed verification for {cid}")
-            upload_checkpoint_files(
-                repo, release_tag, [part_pq, part_meta], chunk_id=cid, clobber=True
-            )
+            if checkpoint_store:
+                batch.update({part_pq.name: part_pq, part_meta.name: part_meta})
+            else:
+                upload_checkpoint_files(
+                    repo, release_tag, [part_pq, part_meta], chunk_id=cid, clobber=True
+                )
             if resume_on_github is not None:
                 resume_on_github.add(cid)
+        if checkpoint_store and batch:
+            checkpoint_store.put(batch)
         if uploaded_cids:
             with lock:
                 completed_ids.update(uploaded_cids)
@@ -727,18 +803,27 @@ def _harvest_kaggle_slot(
         return False
 
 
-def _load_worker_state(repo: str, release_tag: str, path: Path) -> dict:
-    download_release_asset_matches(repo, release_tag, path.parent, pattern=path.name)
+def _load_worker_state(
+    repo: str, release_tag: str, path: Path, store: KaggleCheckpointStore | None = None,
+) -> dict:
+    if store:
+        store.restore(path.parent, names={path.name})
+    else:
+        download_release_asset_matches(repo, release_tag, path.parent, pattern=path.name)
     if not path.is_file():
         backup = path.with_name(f"{path.stem}_prev.json")
-        download_release_asset_matches(repo, release_tag, path.parent, pattern=backup.name)
+        if store:
+            store.restore(path.parent, names={backup.name})
+        else:
+            download_release_asset_matches(repo, release_tag, path.parent, pattern=backup.name)
         if backup.is_file():
             path.write_bytes(backup.read_bytes())
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
 def _persist_worker_state(
-    repo: str, release_tag: str, path: Path, workers: dict[int | str, dict]
+    repo: str, release_tag: str, path: Path, workers: dict[int | str, dict],
+    store: KaggleCheckpointStore | None = None,
 ) -> None:
     """Publish the previous snapshot before atomically replacing the current snapshot."""
     previous = path.read_text(encoding="utf-8") if path.exists() else None
@@ -747,13 +832,20 @@ def _persist_worker_state(
         return
     with TemporaryDirectory(prefix="lease-", dir=path.parent) as temp:
         directory = Path(temp)
+        batch = {}
         if previous is not None:
             backup = directory / f"{path.stem}_prev.json"
             backup.write_text(previous, encoding="utf-8")
-            upload_checkpoint_files(repo, release_tag, [backup], clobber=True)
+            if store:
+                batch[backup.name] = backup
+            else:
+                upload_checkpoint_files(repo, release_tag, [backup], clobber=True)
         current = directory / path.name
         current.write_text(payload, encoding="utf-8")
-        upload_checkpoint_files(repo, release_tag, [current], clobber=True)
+        if store:
+            store.put(batch | {current.name: current})
+        else:
+            upload_checkpoint_files(repo, release_tag, [current], clobber=True)
         current.replace(path)
 
 
@@ -769,14 +861,20 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     work_dir = Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    ensure_checkpoint_release(args.repo, args.release_tag)
-    upload_checkpoint_files(args.repo, args.release_tag, [manifest_path])
-
-    poller = CheckpointPoller(
-        args.repo, args.release_tag, target_chunk_ids=expected_ids, tags_per_poll=4
-    )
-    assets = poller.poll()
-    completed_ids = poller.verified_completed(chunks, work_dir / "receipts", assets=assets)
+    dataset = getattr(args, "checkpoint_dataset", None)
+    kaggle_backfill = KaggleBackfillCheckpoints(dataset, args.max_gh_workers) if dataset else None
+    control = kaggle_backfill.control if kaggle_backfill else None
+    if kaggle_backfill:
+        assets = kaggle_backfill.poll()
+        completed_ids = kaggle_backfill.verified_completed(chunks)
+    else:
+        ensure_checkpoint_release(args.repo, args.release_tag)
+        upload_checkpoint_files(args.repo, args.release_tag, [manifest_path])
+        poller = CheckpointPoller(
+            args.repo, args.release_tag, target_chunk_ids=expected_ids, tags_per_poll=4
+        )
+        assets = poller.poll()
+        completed_ids = poller.verified_completed(chunks, work_dir / "receipts", assets=assets)
     resumed_by_github = {
         name.removesuffix(".part.meta.json") for name in assets if name.endswith(".part.meta.json")
     }
@@ -791,8 +889,10 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     slots_state_file = work_dir / "kaggle_slots_state.json"
     github_state_file = work_dir / "github_worker_state.json"
     try:
-        saved = _load_worker_state(args.repo, args.release_tag, slots_state_file)
-        github_active = _load_worker_state(args.repo, args.release_tag, github_state_file)
+        saved = _load_worker_state(args.repo, args.release_tag, slots_state_file, control)
+        github_active = _load_worker_state(
+            args.repo, args.release_tag, github_state_file, control,
+        )
         for slot_str, entry in saved.items():
             slot_num = int(slot_str)
             info = ({"chunks": entry, "version": None, "status": "running"}
@@ -805,10 +905,12 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
         raise RuntimeError("Could not load saved worker leases safely") from exc
 
     def _persist_kaggle() -> None:
-        _persist_worker_state(args.repo, args.release_tag, slots_state_file, kaggle_active)
+        _persist_worker_state(args.repo, args.release_tag, slots_state_file, kaggle_active, control)
 
     def _persist_github() -> None:
-        _persist_worker_state(args.repo, args.release_tag, github_state_file, github_active)
+        _persist_worker_state(
+            args.repo, args.release_tag, github_state_file, github_active, control,
+        )
 
     def _service_kaggle_slot(slot: int) -> None:
         kref = f"{args.kaggle_owner}/bfx-vortex-worker-{slot}"
@@ -830,6 +932,7 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 resume_on_github=resumed_by_github,
                 attempt_id=info.get("attempt_id"),
                 expected_chunks=expected_chunks,
+                checkpoint_store=kaggle_backfill.kaggle if kaggle_backfill else None,
             )
             if harvested:
                 action = "release"
@@ -872,17 +975,39 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
             if not pending_any:
                 time.sleep(5)
                 continue
-            res = _run_worker_loop(
-                chunks=chunks,
-                out_dir=work_dir / "local_worker",
-                release_repo=args.repo,
-                release_tag=args.release_tag,
-                max_minutes=min(20.0, max(1.0, (deadline - time.monotonic()) / 60.0 - 2.0)),
-                completed_ids=completed_ids,
-                leased_ids=local_leased,
-                lock=lock,
-                extra_leased_fn=_remote_leases_snapshot,
-            )
+            worker_dir = work_dir / "local_worker"
+            max_minutes = min(20.0, max(1.0, (deadline - time.monotonic()) / 60.0 - 2.0))
+            if kaggle_backfill:
+                with lock:
+                    batch = build_kaggle_batch(
+                        chunks, completed_ids, _remote_leases_snapshot() | local_leased,
+                        max_minutes,
+                    )
+                    batch_ids = {chunk.chunk_id for chunk in batch}
+                    local_leased.update(batch_ids)
+                if not batch:
+                    continue
+                try:
+                    kaggle_backfill.local.restore(worker_dir, names={
+                        f"{cid}{suffix}" for cid in batch_ids
+                        for suffix in (".part.parquet", ".part.meta.json")
+                    })
+                    try:
+                        res = _run_worker_loop(batch, worker_dir, max_minutes=max_minutes)
+                    finally:
+                        save_worker_batch(kaggle_backfill.local, worker_dir, batch)
+                    with lock:
+                        completed_ids.update(res["completed"])
+                finally:
+                    with lock:
+                        local_leased.difference_update(batch_ids)
+            else:
+                res = _run_worker_loop(
+                    chunks=chunks, out_dir=worker_dir, release_repo=args.repo,
+                    release_tag=args.release_tag, max_minutes=max_minutes,
+                    completed_ids=completed_ids, leased_ids=local_leased, lock=lock,
+                    extra_leased_fn=_remote_leases_snapshot,
+                )
             if res.get("outcome") == "rotate_ip":
                 break
 
@@ -902,8 +1027,14 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 time.sleep(wait)
                 continue
         try:
-            assets = poller.poll()
-            remote_done = poller.verified_completed(chunks, work_dir / "receipts", assets=assets)
+            if kaggle_backfill:
+                assets = kaggle_backfill.poll()
+                remote_done = kaggle_backfill.verified_completed(chunks)
+            else:
+                assets = poller.poll()
+                remote_done = poller.verified_completed(
+                    chunks, work_dir / "receipts", assets=assets,
+                )
             poll_sleep = base_poll_sleep
             with lock:
                 completed_ids.update(remote_done)
@@ -928,6 +1059,7 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
         for slot in sorted(kaggle_active):
             _service_kaggle_slot(slot)
         if args.enable_kaggle:
+            launches = []
             for slot in range(1, args.kaggle_slots + 1):
                 if slot in kaggle_active:
                     continue
@@ -961,7 +1093,10 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         "reserved_at": time.time(),
                         "harvest_failures": 0,
                     }
-                    _persist_kaggle()
+                    launches.append((slot, bundle))
+            if launches:
+                _persist_kaggle()
+                for slot, bundle in launches:
                     try:
                         pushed_ver = push_kernel_versioned(bundle, timeout_seconds=1800)
                     except Exception as exc:
@@ -970,7 +1105,7 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                     else:
                         if pushed_ver is not None:
                             kaggle_active[slot].update(version=pushed_ver, status="running")
-                            _persist_kaggle()
+                _persist_kaggle()
 
         # Fill GH worker slots (up to max_gh_workers = 19)
         if args.max_gh_workers > 0 or github_active:
@@ -979,7 +1114,21 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 before = set(github_active)
                 updated = {lease_id: dict(info) for lease_id, info in github_active.items()}
                 _reconcile_github_leases(args.repo, updated, runs, time.time())
-                _persist_worker_state(args.repo, args.release_tag, github_state_file, updated)
+                finished = before - updated.keys()
+                if kaggle_backfill and finished:
+                    new_assets = kaggle_backfill.reconcile_finished_slots({
+                        github_active[lease_id]["slot"] for lease_id in finished
+                    })
+                    done = kaggle_backfill.verified_completed(chunks)
+                    with lock:
+                        completed_ids.update(done)
+                    resumed_by_github.update(
+                        name.removesuffix(".part.meta.json")
+                        for name in new_assets if name.endswith(".part.meta.json")
+                    )
+                _persist_worker_state(
+                    args.repo, args.release_tag, github_state_file, updated, control,
+                )
                 github_active.clear()
                 github_active.update(updated)
                 with lock:
@@ -997,7 +1146,11 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 waiting = sum(entry.get("run_id") is None for entry in github_active.values())
                 needed_gh = max(0, args.max_gh_workers - len(live_ids) - waiting)
                 assignments = []
-                for _ in range(needed_gh):
+                occupied = {entry.get("slot") for entry in github_active.values()}
+                available = [
+                    slot for slot in range(1, args.max_gh_workers + 1) if slot not in occupied
+                ]
+                for slot in available[:needed_gh]:
                     with lock:
                         leased_flat = _remote_leases_snapshot() | local_leased
                         batch = build_kaggle_batch(chunks, completed_ids, leased_flat, 20.0)
@@ -1007,14 +1160,18 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         lease_id = uuid4().hex
                         leases[f"gh_{lease_id}"] = b_ids
                     github_active[lease_id] = {
-                        "chunks": b_ids, "run_id": None, "reserved_at": time.time(),
+                        "chunks": b_ids, "run_id": None, "reserved_at": time.time(), "slot": slot,
                     }
-                    assignments.append((lease_id, b_ids))
+                    assignments.append((lease_id, b_ids, slot))
                 if assignments:
                     _persist_github()
-                for lease_id, b_ids in assignments:
+                for lease_id, b_ids, slot in assignments:
                     try:
-                        run_id = _dispatch_gh_worker(args.repo, b_ids, args.release_tag, lease_id)
+                        run_id = _dispatch_gh_worker(
+                            args.repo, b_ids, args.release_tag, lease_id,
+                            checkpoint_dataset=dataset, checkpoint_slot=slot,
+                            resume_kaggle_partials=set(b_ids) & resumed_by_github,
+                        )
                     except Exception as exc:  # noqa: BLE001
                         print(f"[warn] GitHub worker dispatch unconfirmed: {exc}", file=sys.stderr)
                         break
@@ -1064,8 +1221,8 @@ def _generate_dataset_readme(manifest: dict) -> str:
         "- `data/funding_pair_credits_1m/{fcur}/{pair}/{year}.vortex`: Per-pair credits used.\n"
         "- `data/funding_stats_1h/{fcur}/{year}.vortex`: Hourly `:05:00 UTC` FRR "
         "(`frr_raw` 1/365 unit, `frr_daily`, `frr_apr`).\n"
-        "- `data/liquidations/{year}.vortex`: Spot/margin liquidations (no `F0` futures), "
-        "retaining full lifecycle events (`is_target_pair` boolean).\n"
+        "- `data/liquidations/{year}.vortex`: Spot, margin, and futures lifecycle events "
+        "with `is_target_pair` and `is_futures` flags.\n"
     )
 
 
@@ -1123,6 +1280,8 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
         f"{args.kaggle_owner}/{args.kaggle_slug}",
         args.publish_journal_repo,
         args.release_tag,
+        store=KaggleCheckpointStore(f"{args.checkpoint_dataset}-publication")
+        if getattr(args, "checkpoint_dataset", None) else None,
     )
     if args.publish_kaggle:
         validate_kaggle_metadata(owner=args.kaggle_owner, slug=args.kaggle_slug)
@@ -1157,6 +1316,9 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
     start_ms = START_2021_MS
     tm_chunks = None
     tasks_manifest = Path(args.tasks_manifest) if args.tasks_manifest else None
+    checkpoint_dataset = getattr(args, "checkpoint_dataset", None)
+    if checkpoint_dataset and (args.download_repo or tasks_manifest is None):
+        raise ValueError("Kaggle assembly needs the frozen manifest and one checkpoint backend")
     if args.download_repo and tasks_manifest is None:
         plan_dir = raw_dir / "requested"
         download_release_asset_matches(
@@ -1184,6 +1346,11 @@ def cmd_build_lakehouse(args: argparse.Namespace) -> None:
     if args.download_repo:
         assert tm_chunks is not None
         download_manifested_checkpoints(args.download_repo, args.release_tag, raw_dir, tm_chunks)
+    if checkpoint_dataset:
+        assert tm_chunks is not None
+        KaggleBackfillCheckpoints(
+            checkpoint_dataset, args.checkpoint_gh_slots,
+        ).restore(raw_dir, tm_chunks)
     out_dir.mkdir(parents=True, exist_ok=True)
     metas = read_completed_chunk_metadata(raw_dir)
     if tm_chunks is not None:
@@ -1523,8 +1690,11 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
 
     staging_dir = Path(args.staging_dir)
     dataset_ref = f"{args.kaggle_owner}/{args.kaggle_slug}"
+    checkpoint_dataset = getattr(args, "checkpoint_dataset", None)
     journal = PublicationJournal(
         staging_dir.parent / "work" / "publication", dataset_ref, args.publish_journal_repo,
+        store=KaggleCheckpointStore(f"{checkpoint_dataset}-publication")
+        if checkpoint_dataset and not args.dry_run else None,
     )
     current_version = None
     if not (args.skip_download and args.dry_run):
@@ -1574,6 +1744,8 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     checkpoints = SyncCheckpoints(
         staging_dir.parent / "work" / "incremental", prev_manifest,
         args.publish_journal_repo if not args.dry_run else None, dataset_ref,
+        store=KaggleCheckpointStore(f"{checkpoint_dataset}-sync")
+        if checkpoint_dataset and not args.dry_run else None,
     )
     collection_end_ms = checkpoints.freeze_end(collection_end_ms)
     now_ms = floor_completed_minute_ms(collection_end_ms)
@@ -1658,10 +1830,13 @@ def cmd_incremental_sync(args: argparse.Namespace) -> None:
     with BitfinexClient() as conf_client:
         futures_symbols = fetch_futures_symbol_set(conf_client)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futs = [pool.submit(_fetch_group, group) for group in grouped_chunks]
-        for fut in futs:
-            fut.result()
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [pool.submit(_fetch_group, group) for group in grouped_chunks]
+            for fut in futs:
+                fut.result()
+    finally:
+        checkpoints.flush()
 
     # Build delta heartbeat and splice active years
     heartbeat_series = [f"ohlcv:{sym}" for sym in HEARTBEAT_CANDLE_SYMBOLS]
@@ -1900,6 +2075,7 @@ def build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--repo", required=True)
     prep.add_argument("--work-dir", required=True)
     prep.add_argument("--release-tag", default="checkpoints-v1")
+    prep.add_argument("--checkpoint-dataset", default=None)
     prep.add_argument("--start-utc", default=str(START_2021_MS))
     prep.add_argument("--end-utc", default=None)
     prep.set_defaults(func=cmd_prepare_backfill)
@@ -1910,6 +2086,9 @@ def build_parser() -> argparse.ArgumentParser:
     rw.add_argument("--chunk-ids", default=None)
     rw.add_argument("--release-repo", default=None)
     rw.add_argument("--release-tag", default="checkpoints-v1")
+    rw.add_argument("--checkpoint-dataset", default=None)
+    rw.add_argument("--checkpoint-slot", type=int)
+    rw.add_argument("--resume-kaggle-partials", default=None)
     rw.add_argument("--max-minutes", type=float, default=25.0)
     rw.set_defaults(func=cmd_run_worker)
 
@@ -1918,7 +2097,8 @@ def build_parser() -> argparse.ArgumentParser:
     ob.add_argument("--manifest", required=True)
     ob.add_argument("--work-dir", required=True)
     ob.add_argument("--release-tag", default="checkpoints-v1")
-    ob.add_argument("--max-gh-workers", type=int, default=19)
+    ob.add_argument("--checkpoint-dataset", default=None)
+    ob.add_argument("--max-gh-workers", type=int, default=GITHUB_CHECKPOINT_SLOTS)
     ob.add_argument("--kaggle-slots", type=int, default=5)
     ob.add_argument("--kaggle-owner", default=DEFAULT_DATASET_OWNER)
     ob.add_argument("--enable-kaggle", action="store_true")
@@ -1930,6 +2110,8 @@ def build_parser() -> argparse.ArgumentParser:
     bl.add_argument("--raw-dir", required=True)
     bl.add_argument("--download-repo", default=None)
     bl.add_argument("--release-tag", default="checkpoints-v1")
+    bl.add_argument("--checkpoint-dataset", default=None)
+    bl.add_argument("--checkpoint-gh-slots", type=int, default=GITHUB_CHECKPOINT_SLOTS)
     bl.add_argument("--tasks-manifest", default=None)
     bl.add_argument("--discovery-json", required=True)
     bl.add_argument("--futures-json", required=True)
@@ -1957,6 +2139,7 @@ def build_parser() -> argparse.ArgumentParser:
     inc.add_argument("--skip-download", action="store_true")
     inc.add_argument("--dry-run", action="store_true")
     inc.add_argument("--publish-journal-repo", default=None)
+    inc.add_argument("--checkpoint-dataset", default=None)
     inc.add_argument("--allow-unresolved-overflow", action="store_true")
     inc.add_argument("--allow-observation-corrections", action="store_true")
     inc.set_defaults(func=cmd_incremental_sync)

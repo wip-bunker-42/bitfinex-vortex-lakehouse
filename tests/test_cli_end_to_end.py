@@ -150,7 +150,8 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
     btc_2021 = read_vortex_table(staging / "data/ohlcv_1m/tBTCUSD/2021.vortex")
     assert btc_2021.num_rows == 3
     liq_2021 = read_vortex_table(staging / "data/liquidations/2021.vortex")
-    assert liq_2021["symbol"].to_pylist() == ["tBTCUSD"]
+    assert liq_2021["symbol"].to_pylist() == ["tBTCF0:USTF0", "tBTCUSD"]
+    assert liq_2021["is_futures"].to_pylist() == [True, False]
 
     # Incremental sync dry-run into t3 without hitting real Kaggle CLI
     monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: t3)
@@ -189,8 +190,8 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
     btc_updated = read_vortex_table(staging / "data/ohlcv_1m/tBTCUSD/2021.vortex")
     assert btc_updated.num_rows == 4
     liq_updated = read_vortex_table(staging / "data/liquidations/2021.vortex")
-    assert liq_updated["symbol"].to_pylist() == ["tBTCUSD", "tETHUSD", "tBTCUSD"]
-    assert liq_updated["pos_id"].to_pylist() == [2, 3, 4]
+    assert liq_updated["symbol"].to_pylist() == ["tBTCF0:USTF0", "tBTCUSD", "tETHUSD", "tBTCUSD"]
+    assert liq_updated["pos_id"].to_pylist() == [1, 2, 3, 4]
     updated = json.loads((staging / "manifest.json").read_text(encoding="utf-8"))
     assert updated["collection_end_exclusive_ms"] == t3 + 60_000
 
@@ -522,7 +523,9 @@ def test_incremental_sync_daily_cadence_anomalies_and_multiyear_seed(
     out_manifest = json.loads((staging / "manifest.json").read_text(encoding="utf-8"))
     assert out_manifest["target_end_ms"] == next_day
     assert out_manifest["anomalies"]["ohlc_clamped"] >= 1
-    assert out_manifest["anomalies"]["futures_filtered"] >= 1
+    liquidations = read_vortex_table(staging / "data" / "liquidations" / "2026.vortex")
+    futures = [row for row in liquidations.to_pylist() if row["is_futures"]]
+    assert [row["symbol"] for row in futures] == ["tBTCF0:USTF0"]
     # The multi-year lookback seeds 50.0 into the 04:00Z filled bar.
     btc_26 = read_vortex_table(base / "2026.vortex").to_pydict()
     assert btc_26["close"][1] == 50.0 and btc_26["bar_status"][1] == 1

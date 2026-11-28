@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
+      CHECKPOINT_DATASET: ${{ vars.BFX_CHECKPOINT_DATASET || 'aqwefijkl/bitfinex-vortex-checkpoints-v2' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -53,13 +54,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[kaggle]"
 
-      - name: Ensure discovery and task manifest exist in checkpoints-v1
+      - name: Freeze the backfill plan on Kaggle
         env:
           START_UTC: ${{ inputs.start_utc }}
           END_UTC: ${{ inputs.end_utc }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
           bfx-lakehouse prepare-backfill \
             --repo "$GITHUB_REPOSITORY" \
+            --checkpoint-dataset "$CHECKPOINT_DATASET" \
             --work-dir work \
             --start-utc "$START_UTC" \
             --end-utc "$END_UTC"
@@ -75,6 +78,7 @@ jobs:
           fi
           bfx-lakehouse orchestrate-backfill \
             --repo "$GITHUB_REPOSITORY" \
+            --checkpoint-dataset "$CHECKPOINT_DATASET" \
             --manifest work/tasks_manifest.json \
             --work-dir work \
             --max-gh-workers 19 \
@@ -101,14 +105,13 @@ jobs:
 
           bfx-lakehouse build-lakehouse \
             --raw-dir work/raw_all \
-            --download-repo "$GITHUB_REPOSITORY" \
+            --checkpoint-dataset "$CHECKPOINT_DATASET" \
             --tasks-manifest work/tasks_manifest.json \
             --discovery-json work/discovery.json \
             --futures-json work/futures_symbols.json \
             --out-dir staging \
             --version-label "initial-backfill" \
             --publish-kaggle \
-            --publish-journal-repo "$GITHUB_REPOSITORY" \
             --state-dir state
 
           git config user.name "github-actions[bot]"

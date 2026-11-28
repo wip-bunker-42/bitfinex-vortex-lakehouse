@@ -61,7 +61,7 @@ def endpoint_path_for_series(endpoint_family: str, symbol: str, extra: str) -> s
 
 
 def fetch_futures_symbol_set(client: JsonFetcher) -> set[str]:
-    """Fetch Bitfinex derivatives/futures pair names to exclude from spot/margin liquidations."""
+    """Fetch Bitfinex derivatives symbols for classifying liquidation events."""
     payload = client.get_json("conf", "/v2/conf/pub:list:pair:futures")
     if isinstance(payload, list) and payload and isinstance(payload[0], list):
         raw_list = payload[0]

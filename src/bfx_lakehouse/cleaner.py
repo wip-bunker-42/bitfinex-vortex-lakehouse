@@ -498,17 +498,13 @@ def clean_liquidations(
     futures_symbols: set[str] | frozenset[str] | None = None,
     target_symbols: set[str] | frozenset[str] = TARGET_PAIR_SYMBOLS,
 ) -> CleanResult:
-    """Filter spot/margin liquidations only and deduplicate full lifecycle events safely."""
-    anomalies = {"futures_filtered": 0, "duplicates_dropped": 0}
+    """Keep spot, margin, and futures liquidation lifecycle events."""
+    anomalies = {"duplicates_dropped": 0}
     seen: set[tuple] = set()
     records: list[tuple] = []
 
     for raw in raw_rows:
         _, dedup_key = liquidation_event(raw)
-        symbol = dedup_key[2]
-        if is_futures_symbol(symbol, futures_symbols):
-            anomalies["futures_filtered"] += 1
-            continue
         if dedup_key in seen:
             anomalies["duplicates_dropped"] += 1
             continue
@@ -534,6 +530,7 @@ def clean_liquidations(
             ("ts_utc", pa.timestamp("ms", tz="UTC")),
             ("symbol", pa.string()),
             ("is_target_pair", pa.bool_()),
+            ("is_futures", pa.bool_()),
             ("side", pa.string()),
             ("amount_signed", pa.float64()),
             ("abs_amount", pa.float64()),
@@ -550,6 +547,9 @@ def clean_liquidations(
             "ts_utc": pa.array([r[1] for r in records], type=pa.timestamp("ms", tz="UTC")),
             "symbol": pa.array([r[2] for r in records], type=pa.string()),
             "is_target_pair": pa.array([r[2] in target_symbols for r in records], type=pa.bool_()),
+            "is_futures": pa.array(
+                [is_futures_symbol(r[2], futures_symbols) for r in records], type=pa.bool_()
+            ),
             "side": pa.array(
                 ["long" if r[5] >= 0 else "short" for r in records], type=pa.string()
             ),

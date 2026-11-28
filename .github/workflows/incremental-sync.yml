@@ -49,6 +49,7 @@ jobs:
           FORCE_SYNC: ${{ inputs.force }}
           GH_TOKEN: ${{ github.token }}
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          CHECKPOINT_DATASET: ${{ vars.BFX_CHECKPOINT_DATASET || 'aqwefijkl/bitfinex-vortex-checkpoints-v2' }}
         run: |
           FORCE_FLAG=""
           if [ "$FORCE_SYNC" = "true" ]; then
@@ -57,7 +58,7 @@ jobs:
           bfx-lakehouse incremental-sync \
             --sync-state state/sync_state.json \
             --prev-manifest state/manifest.json \
-            --publish-journal-repo "$GITHUB_REPOSITORY" \
+            --checkpoint-dataset "$CHECKPOINT_DATASET" \
             --staging-dir staging \
             $FORCE_FLAG
 

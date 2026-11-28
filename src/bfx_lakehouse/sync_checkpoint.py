@@ -8,6 +8,7 @@ import json
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from bfx_lakehouse.checkpoint import (
     download_public_release_matches,
@@ -17,9 +18,13 @@ from bfx_lakehouse.checkpoint import (
 )
 from bfx_lakehouse.chunks import ChunkSpec
 
+if TYPE_CHECKING:
+    from bfx_lakehouse.kaggle_checkpoint_store import KaggleCheckpointStore
+
 PAGES_PER_RELEASE = 500
 SERIES_PER_GROUP = 8
 PAGES_PER_GROUPED_SERIES = 100
+KAGGLE_BATCH_FILES = 40
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,17 +36,22 @@ class PagePosition:
 
 class SyncCheckpoints:
     def __init__(
-        self, root: Path, baseline: dict, repo: str | None = None, dataset_ref: str = ""
+        self, root: Path, baseline: dict, repo: str | None = None, dataset_ref: str = "",
+        *, store: KaggleCheckpointStore | None = None,
     ) -> None:
+        if store and repo:
+            raise ValueError("Choose one incremental checkpoint backend")
         canonical = json.dumps([dataset_ref, baseline], sort_keys=True, separators=(",", ":"))
         scope = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
         self.tag = f"sync-checkpoints-{scope}"
         self.directory = root / self.tag
         self.repo = repo
+        self.store = store
+        self._pending: dict[str, Path] = {}
         self._positions: dict[str, PagePosition] = {}
         self._created_tags: set[str] = set()
         self._downloaded: set[tuple[str, str]] = set()
-        self._release_lock = threading.Lock()
+        self._release_lock = threading.RLock()
         self._groups: dict[str, int] = {}
 
     def register_chunks(self, chunks: list[ChunkSpec]) -> None:
@@ -64,7 +74,13 @@ class SyncCheckpoints:
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(data)
         tmp.replace(path)
-        if self.repo:
+        if self.store:
+            with self._release_lock:
+                name = path.relative_to(self.directory.parent).as_posix()
+                self._pending[name] = path
+                if len(self._pending) >= KAGGLE_BATCH_FILES:
+                    self.flush()
+        elif self.repo:
             try:
                 with self._release_lock:
                     if tag not in self._created_tags:
@@ -75,8 +91,16 @@ class SyncCheckpoints:
                 path.unlink(missing_ok=True)
                 raise
 
+    def flush(self) -> None:
+        with self._release_lock:
+            if self.store and self._pending:
+                self.store.put(self._pending)
+                self._pending.clear()
+
     def freeze_end(self, proposed_end: int) -> int:
-        if self.repo:
+        if self.store:
+            self.store.restore(self.directory.parent, pattern=f"{self.tag}/*")
+        elif self.repo:
             ensure_named_release(self.repo, self.tag, "Incremental sync window and generations")
             self._created_tags.add(self.tag)
             download_release_asset_matches(self.repo, self.tag, self.directory, "window.json")
@@ -85,6 +109,7 @@ class SyncCheckpoints:
         if not path.exists():
             data = json.dumps({"end_exclusive_ms": proposed_end}).encode("utf-8")
             self._store(path, data, self.tag)
+        self.flush()
         return int(json.loads(path.read_bytes())["end_exclusive_ms"])
 
     def _chunk_key(self, chunk: ChunkSpec) -> str:
@@ -107,6 +132,7 @@ class SyncCheckpoints:
         path = self.directory / f"refetch-{self._chunk_key(chunk)}-{generation:08d}.json"
         data = {"chunk_id": chunk.chunk_id, "generation": generation}
         self._store(path, json.dumps(data).encode("utf-8"), self.tag)
+        self.flush()
         self._positions.pop(chunk.chunk_id, None)
 
     def _page_segment(self, chunk: ChunkSpec, generation: int, page: int) -> tuple[str, int]:

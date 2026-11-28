@@ -533,6 +533,10 @@ def _fetch_public_asset(
 
 def _read_complete_receipt(path: Path, chunk: ChunkSpec) -> dict:
     receipt = json.loads(path.read_text(encoding="utf-8"))
+    return validate_complete_receipt(receipt, chunk)
+
+
+def validate_complete_receipt(receipt: dict, chunk: ChunkSpec) -> dict:
     identity = chunk.to_dict()
     identity.pop("priority")
     if receipt.get("status") != "COMPLETE" or any(

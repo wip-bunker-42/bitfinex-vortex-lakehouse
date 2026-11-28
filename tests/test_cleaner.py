@@ -108,12 +108,13 @@ def test_liquidations_full_lifecycle_dedup_with_none_price() -> None:
         target_symbols={"tBTCUSD"},
     )
     d = res.table.to_pydict()
-    assert len(d["pos_id"]) == 3
-    assert d["symbol"] == ["tIOTUSD", "tBTCUSD", "tBTCUSD"]
-    assert d["is_target_pair"] == [False, True, True]
-    assert d["side"] == ["short", "long", "long"]
-    assert d["abs_amount"] == [200.0, 1.5, 1.5]
-    assert d["price_acquired"] == [0.42, None, 29500.0]
+    assert d["symbol"] == ["tIOTUSD", "tBTCF0:USTF0", "tBTCUSD", "tBTCUSD"]
+    assert d["is_target_pair"] == [False, False, True, True]
+    assert d["is_futures"] == [False, True, False, False]
+    assert d["side"] == ["short", "long", "long", "long"]
+    assert d["abs_amount"] == [200.0, 1.0, 1.5, 1.5]
+    assert d["price_acquired"] == [0.42, 49000.0, None, 29500.0]
+    assert res.anomalies["duplicates_dropped"] == 1
 
 
 def test_malformed_candle_marks_missing_source_and_outage_resets_prev_close() -> None:

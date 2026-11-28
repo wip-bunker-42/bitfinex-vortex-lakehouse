@@ -8,6 +8,7 @@ import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from bfx_lakehouse.checkpoint import download_release_asset_matches, upload_checkpoint_files
@@ -23,6 +24,9 @@ from bfx_lakehouse.kaggle_ops import (
     wait_for_dataset_ready,
 )
 
+if TYPE_CHECKING:
+    from bfx_lakehouse.kaggle_checkpoint_store import KaggleCheckpointStore
+
 
 def _digest(data: dict | None) -> str:
     payload = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -35,6 +39,13 @@ class PublicationJournal:
     dataset_ref: str
     repo: str | None = None
     release_tag: str = "checkpoints-v1"
+    store: KaggleCheckpointStore | None = None
+
+    def _fetch(self, pattern: str) -> None:
+        if self.store:
+            self.store.restore(self.directory, pattern)
+        elif self.repo:
+            download_release_asset_matches(self.repo, self.release_tag, self.directory, pattern)
 
     def _prefix(self, version: int) -> str:
         dataset = hashlib.sha256(self.dataset_ref.encode("utf-8")).hexdigest()[:16]
@@ -45,8 +56,7 @@ class PublicationJournal:
 
     def _write(self, path: Path, receipt: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if self.repo:
-            download_release_asset_matches(self.repo, self.release_tag, self.directory, path.name)
+        self._fetch(path.name)
         if path.exists():
             if json.loads(path.read_text(encoding="utf-8")) != receipt:
                 raise RuntimeError(f"Conflicting publication journal entry: {path.name}")
@@ -54,9 +64,12 @@ class PublicationJournal:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(receipt), encoding="utf-8")
         tmp.replace(path)
-        if self.repo:
+        if self.store or self.repo:
             try:
-                upload_checkpoint_files(self.repo, self.release_tag, [path])
+                if self.store:
+                    self.store.put({path.name: path})
+                else:
+                    upload_checkpoint_files(self.repo, self.release_tag, [path])
             except Exception:
                 path.unlink(missing_ok=True)
                 raise
@@ -79,8 +92,7 @@ class PublicationJournal:
     def pending(self, baseline: dict | None, version: int) -> bool:
         prefix = self._prefix(version)
         pattern = f"{prefix}-*.json"
-        if self.repo:
-            download_release_asset_matches(self.repo, self.release_tag, self.directory, pattern)
+        self._fetch(pattern)
         prior = _digest(baseline)
         for path in self.directory.glob(pattern):
             suffix = path.stem.removeprefix(f"{prefix}-")
@@ -99,8 +111,7 @@ class PublicationJournal:
 
     def matches(self, baseline: dict | None, published: dict, version: int) -> bool:
         path = self.path(version, published)
-        if self.repo:
-            download_release_asset_matches(self.repo, self.release_tag, self.directory, path.name)
+        self._fetch(path.name)
         if not path.is_file():
             return False
         receipt = json.loads(path.read_text(encoding="utf-8"))
