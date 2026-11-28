@@ -40,11 +40,6 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Free unused runner disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /usr/lib/jvm || true
-          df -h
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -103,6 +98,8 @@ jobs:
             exit 0
           fi
 
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/local/.ghcup /usr/lib/jvm || true
+          df -h
           bfx-lakehouse build-lakehouse \
             --raw-dir work/raw_all \
             --checkpoint-dataset "$CHECKPOINT_DATASET" \

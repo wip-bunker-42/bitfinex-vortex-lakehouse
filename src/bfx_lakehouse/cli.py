@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -223,6 +224,46 @@ def _fetch_chunk_rows(
     raise ValueError(f"Unsupported endpoint_family: {chunk.endpoint_family}")
 
 
+def _fetch_adjacent_liquidation_chunks(
+    client: BitfinexClient, chunks: list[ChunkSpec], out_dir: Path,
+    deadline: float, completed: list[str],
+) -> None:
+    """Share one forward cursor across adjacent windows and retain each frozen receipt."""
+    ends = [chunk.end_ms for chunk in chunks]
+    rows: list[list[list]] = [[] for chunk in chunks]
+    overflows: list[set[int]] = [set() for chunk in chunks]
+    first_pending = 0
+
+    def save_page(batch: list[list], cursor: int, warnings: list[int]) -> None:
+        nonlocal first_pending
+        for row in batch:
+            rows[bisect_right(ends, int(row[2]))].append(row)
+        for timestamp in warnings:
+            overflows[bisect_right(ends, timestamp)].add(timestamp)
+        while first_pending < len(chunks) and ends[first_pending] <= cursor:
+            chunk = chunks[first_pending]
+            markers = sorted(overflows[first_pending])
+            write_raw_chunk_parquet(
+                chunk, rows[first_pending], out_dir,
+                ms_overflow_warnings=len(markers), overflow_timestamps_ms=markers,
+            )
+            clear_partial_chunk_files(chunk.chunk_id, out_dir)
+            completed.append(chunk.chunk_id)
+            rows[first_pending].clear()
+            first_pending += 1
+        if first_pending < len(chunks) and cursor > chunks[first_pending].start_ms:
+            write_partial_chunk_parquet(
+                chunks[first_pending], rows[first_pending], cursor,
+                sorted(overflows[first_pending]), out_dir,
+            )
+
+    result = fetch_liquidations_forward(
+        client, chunks[0].start_ms, ends[-1], on_page=save_page,
+        deadline_monotonic=deadline, clock=time.monotonic,
+    )
+    save_page([], result.cursor_ms, [])
+
+
 def _run_worker_loop(
     chunks: list[ChunkSpec],
     out_dir: Path,
@@ -233,6 +274,7 @@ def _run_worker_loop(
     leased_ids: set[str] | None = None,
     lock: threading.Lock | None = None,
     extra_leased_fn: Callable[[], set[str]] | None = None,
+    coalesce_liquidations: bool = False,
 ) -> dict:
     """Fetch chunks dynamically, checkpointing each immediately and saving partials on cutoff."""
     done = completed_ids if completed_ids is not None else set()
@@ -241,6 +283,9 @@ def _run_worker_loop(
     deadline = started + max_minutes * 60.0
     local_completed: list[str] = []
     outcome = "done"
+    adjacent = {
+        chunk.start_ms: chunk for chunk in chunks if chunk.endpoint_family == "liquidations"
+    } if coalesce_liquidations and lock is None and not release_repo else {}
 
     def _release_lease(cid: str) -> None:
         if lock:
@@ -286,6 +331,36 @@ def _run_worker_loop(
                     )
 
             partial = read_partial_chunk_state(chunk.chunk_id, out_dir)
+            if adjacent and chunk.endpoint_family == "liquidations" and not partial:
+                group = [chunk]
+                while len(group) < 8:
+                    following = adjacent.get(group[-1].end_ms)
+                    if (
+                        following is None or following.series_id != chunk.series_id
+                        or following.chunk_id in done or following.chunk_id in effective_leased
+                        or read_partial_chunk_state(following.chunk_id, out_dir) is not None
+                    ):
+                        break
+                    group.append(following)
+                if len(group) > 1:
+                    finished: list[str] = []
+                    try:
+                        _fetch_adjacent_liquidation_chunks(
+                            client, group, out_dir, deadline, finished,
+                        )
+                    except WorkerDeadlineReached:
+                        outcome = "time_limit"
+                        break
+                    except BucketRateLimitedError:
+                        client.mark_bucket_blocked(chunk.bucket)
+                    except RotateIPSignal:
+                        outcome = "rotate_ip"
+                        break
+                    finally:
+                        done.update(finished)
+                        local_completed.extend(finished)
+                        _release_lease(chunk.chunk_id)
+                    continue
             r_rows = partial[0] if partial else []
             default_cur = (
                 (chunk.end_ms - 1) if chunk.endpoint_family == "funding_stats" else chunk.start_ms
@@ -597,6 +672,7 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
             chunks=chunks, out_dir=out_dir,
             release_repo=args.release_repo, release_tag=args.release_tag,
             max_minutes=args.max_minutes, completed_ids=completed_ids,
+            coalesce_liquidations=worker_store is not None,
         )
     finally:
         if worker_store:
@@ -1005,7 +1081,9 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         for suffix in (".part.parquet", ".part.meta.json")
                     })
                     try:
-                        res = _run_worker_loop(batch, worker_dir, max_minutes=max_minutes)
+                        res = _run_worker_loop(
+                            batch, worker_dir, max_minutes=max_minutes, coalesce_liquidations=True,
+                        )
                     finally:
                         save_worker_batch(kaggle_backfill.local, worker_dir, batch)
                     with lock:
@@ -1067,7 +1145,83 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
             if expected_ids.issubset(completed_ids):
                 break
 
-        # Poll & re-dispatch Kaggle slots
+        # Fill GH worker slots (up to max_gh_workers = 19)
+        if args.max_gh_workers > 0 or github_active:
+            try:
+                runs = _list_gh_worker_runs(args.repo)
+                before = set(github_active)
+                updated = {lease_id: dict(info) for lease_id, info in github_active.items()}
+                _reconcile_github_leases(args.repo, updated, runs, time.time())
+                finished = before - updated.keys()
+                if kaggle_backfill and finished:
+                    new_assets = kaggle_backfill.reconcile_finished_slots({
+                        github_active[lease_id]["slot"] for lease_id in finished
+                    })
+                    done = kaggle_backfill.verified_completed(chunks)
+                    with lock:
+                        completed_ids.update(done)
+                    resumed_by_github.update(
+                        name.removesuffix(".part.meta.json")
+                        for name in new_assets if name.endswith(".part.meta.json")
+                    )
+                _persist_worker_state(
+                    args.repo, args.release_tag, github_state_file, updated, control,
+                )
+                github_active.clear()
+                github_active.update(updated)
+                with lock:
+                    for lease_id in before - github_active.keys():
+                        leases.pop(f"gh_{lease_id}", None)
+            except Exception as exc:
+                print(f"[warn] Could not reconcile GitHub worker leases: {exc}", file=sys.stderr)
+            else:
+                live_ids = {
+                    run["databaseId"] for run in runs if run["status"] != "completed"
+                }
+                live_ids.update(
+                    entry["run_id"] for entry in github_active.values() if entry.get("run_id")
+                )
+                waiting = sum(entry.get("run_id") is None for entry in github_active.values())
+                needed_gh = max(0, args.max_gh_workers - len(live_ids) - waiting)
+                assignments = []
+                occupied = {entry.get("slot") for entry in github_active.values()}
+                available = [
+                    slot for slot in range(1, args.max_gh_workers + 1) if slot not in occupied
+                ]
+                for slot in available[:needed_gh]:
+                    with lock:
+                        leased_flat = _remote_leases_snapshot() | local_leased
+                        batch = build_kaggle_batch(chunks, completed_ids, leased_flat, 20.0)
+                        if not batch:
+                            break
+                        b_ids = [c.chunk_id for c in batch]
+                        lease_id = uuid4().hex
+                        leases[f"gh_{lease_id}"] = b_ids
+                    github_active[lease_id] = {
+                        "chunks": b_ids, "run_id": None, "reserved_at": time.time(), "slot": slot,
+                    }
+                    assignments.append((lease_id, b_ids, slot))
+                if assignments:
+                    _persist_github()
+                for index, (lease_id, b_ids, slot) in enumerate(assignments):
+                    if kaggle_backfill and index:
+                        time.sleep(2)
+                    try:
+                        run_id = _dispatch_gh_worker(
+                            args.repo, b_ids, args.release_tag, lease_id,
+                            checkpoint_dataset=dataset, checkpoint_slot=slot,
+                            checkpoint_plan_version=plan_version,
+                            resume_kaggle_partials=set(b_ids) & resumed_by_github,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[warn] GitHub worker dispatch unconfirmed: {exc}", file=sys.stderr)
+                        break
+                    if run_id is not None:
+                        github_active[lease_id]["run_id"] = run_id
+                if assignments and control is None:
+                    _persist_github()
+
+        # Start GitHub runners before harvesting completed notebook outputs.
         for slot in sorted(kaggle_active):
             _service_kaggle_slot(slot)
         if args.enable_kaggle:
@@ -1118,82 +1272,6 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         if pushed_ver is not None:
                             kaggle_active[slot].update(version=pushed_ver, status="running")
                 _persist_kaggle()
-
-        # Fill GH worker slots (up to max_gh_workers = 19)
-        if args.max_gh_workers > 0 or github_active:
-            try:
-                runs = _list_gh_worker_runs(args.repo)
-                before = set(github_active)
-                updated = {lease_id: dict(info) for lease_id, info in github_active.items()}
-                _reconcile_github_leases(args.repo, updated, runs, time.time())
-                finished = before - updated.keys()
-                if kaggle_backfill and finished:
-                    new_assets = kaggle_backfill.reconcile_finished_slots({
-                        github_active[lease_id]["slot"] for lease_id in finished
-                    })
-                    done = kaggle_backfill.verified_completed(chunks)
-                    with lock:
-                        completed_ids.update(done)
-                    resumed_by_github.update(
-                        name.removesuffix(".part.meta.json")
-                        for name in new_assets if name.endswith(".part.meta.json")
-                    )
-                _persist_worker_state(
-                    args.repo, args.release_tag, github_state_file, updated, control,
-                )
-                github_active.clear()
-                github_active.update(updated)
-                with lock:
-                    for lease_id in before - github_active.keys():
-                        leases.pop(f"gh_{lease_id}", None)
-            except Exception as exc:
-                print(f"[warn] Could not reconcile GitHub worker leases: {exc}", file=sys.stderr)
-            else:
-                live_ids = {
-                    run["databaseId"] for run in runs if run["status"] != "completed"
-                }
-                live_ids.update(
-                    entry["run_id"] for entry in github_active.values() if entry.get("run_id")
-                )
-                waiting = sum(entry.get("run_id") is None for entry in github_active.values())
-                needed_gh = max(0, args.max_gh_workers - len(live_ids) - waiting)
-                if kaggle_backfill:
-                    needed_gh = min(needed_gh, 4)
-                assignments = []
-                occupied = {entry.get("slot") for entry in github_active.values()}
-                available = [
-                    slot for slot in range(1, args.max_gh_workers + 1) if slot not in occupied
-                ]
-                for slot in available[:needed_gh]:
-                    with lock:
-                        leased_flat = _remote_leases_snapshot() | local_leased
-                        batch = build_kaggle_batch(chunks, completed_ids, leased_flat, 20.0)
-                        if not batch:
-                            break
-                        b_ids = [c.chunk_id for c in batch]
-                        lease_id = uuid4().hex
-                        leases[f"gh_{lease_id}"] = b_ids
-                    github_active[lease_id] = {
-                        "chunks": b_ids, "run_id": None, "reserved_at": time.time(), "slot": slot,
-                    }
-                    assignments.append((lease_id, b_ids, slot))
-                if assignments:
-                    _persist_github()
-                for lease_id, b_ids, slot in assignments:
-                    try:
-                        run_id = _dispatch_gh_worker(
-                            args.repo, b_ids, args.release_tag, lease_id,
-                            checkpoint_dataset=dataset, checkpoint_slot=slot,
-                            checkpoint_plan_version=plan_version,
-                            resume_kaggle_partials=set(b_ids) & resumed_by_github,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        print(f"[warn] GitHub worker dispatch unconfirmed: {exc}", file=sys.stderr)
-                        break
-                    if run_id is not None:
-                        github_active[lease_id]["run_id"] = run_id
-                if assignments and control is None:
-                    _persist_github()
 
         time.sleep(poll_sleep)
 

@@ -114,3 +114,77 @@ def test_kaggle_ambiguous_dispatch_only_releases_after_confirmed_absence(monkeyp
         cli, "get_kernel_status", lambda ref: "complete" if ref.endswith("/7") else "",
     )
     assert cli._poll_kaggle_lease("owner/worker", assignment, now=501)[0] == "harvest"
+
+
+def test_adjacent_liquidations_preserve_chunk_boundaries_with_fewer_requests(
+    tmp_path, monkeypatch,
+):
+    from bfx_lakehouse import cli
+    from bfx_lakehouse.checkpoint import read_raw_chunk_parquet
+    from bfx_lakehouse.chunks import ChunkSpec
+
+    calls = []
+    events = [
+        ["pos", ts, ts, None, "tBTCF0:USTF0", 1.0, 2.0, None, 1, 1, None, 1.0]
+        for ts in [1, 9, 10, 15, 20, 29, 30]
+    ]
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def is_bucket_blocked(self, _):
+            return False
+
+        def get_json(self, _bucket, _path, params):
+            calls.append(params)
+            return [event for event in events if params["start"] <= event[2] <= params["end"]]
+
+    monkeypatch.setattr(cli, "BitfinexClient", Client)
+    chunks = [
+        ChunkSpec(f"c{i}", "liquidations:global", "liquidations", "liquidations",
+                  "global", "", start, start + 10, 0)
+        for i, start in enumerate((0, 10, 20))
+    ]
+    slow, fast = tmp_path / "separate", tmp_path / "combined"
+    cli._run_worker_loop(chunks, slow)
+    separate_calls = len(calls)
+    calls.clear()
+    result = cli._run_worker_loop(chunks, fast, coalesce_liquidations=True)
+    assert result["completed"] == ["c0", "c1", "c2"]
+    assert (separate_calls, len(calls)) == (7, 2)
+    for chunk in chunks:
+        name = f"{chunk.chunk_id}.parquet"
+        observed = read_raw_chunk_parquet(fast / name)
+        assert observed == read_raw_chunk_parquet(slow / name)
+        assert all(chunk.start_ms <= event[2] < chunk.end_ms for event in observed)
+
+
+def test_interrupted_combined_liquidations_keep_finished_chunks_and_resume(tmp_path, monkeypatch):
+    from bfx_lakehouse import cli
+    from bfx_lakehouse.checkpoint import read_partial_chunk_state
+    from bfx_lakehouse.chunks import ChunkSpec
+    from bfx_lakehouse.pagination import WorkerDeadlineReached
+
+    chunks = [
+        ChunkSpec(f"chunk-{i}", "liquidations:global", "liquidations", "liquidations",
+                  "global", "", start, start + 10, 0)
+        for i, start in enumerate((0, 10, 20))
+    ]
+    row = ["pos", 12, 12, None, "tBTCF0:USTF0", 1.0, 2.0, None, 1, 1, None, 1.0]
+
+    def abort(_client, _start, _end, **kwargs):
+        kwargs["on_page"]([row], 15, [])
+        raise WorkerDeadlineReached("simulated deadline")
+
+    monkeypatch.setattr(cli, "fetch_liquidations_forward", abort)
+    completed = []
+    with pytest.raises(WorkerDeadlineReached):
+        cli._fetch_adjacent_liquidation_chunks(None, chunks, tmp_path, 1, completed)
+    assert completed == ["chunk-0"]
+    assert (tmp_path / "chunk-0.meta.json").is_file()
+    assert read_partial_chunk_state("chunk-1", tmp_path) == ([row], 15, [])
+    assert not (tmp_path / "chunk-2.meta.json").exists()
