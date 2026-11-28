@@ -7,10 +7,15 @@ from bfx_lakehouse.vortex_io import read_vortex_table
 
 
 def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    import pytest
+
     t0 = START_2021_MS
     t1 = t0 + 60_000
     t2 = t0 + 120_000
     t3 = t0 + 180_000
+    transient_empty = False
 
     class FakeClient:
         def __init__(self, *_, **__):
@@ -33,6 +38,8 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
             if path.endswith("pub:list:pair:futures"):
                 return [["BTCF0:USTF0"]]
             if "/v2/candles/" in path:
+                if transient_empty and path.endswith(":tBTCUSD/hist"):
+                    return []
                 # Start probe (limit=1) or fetch
                 if p.get("limit") == 1:
                     return [[t0, 100.0, 101.0, 102.0, 99.0, 5.0]]
@@ -94,6 +101,9 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
                             1010.0,
                         ]
                     ],
+                    [["pos", 4, t3 + 59_999, None, "tBTCUSD", 1, 1, None, 0, 0, None, None]],
+                    [["pos", 5, t3 + 60_000, None, "tBTCUSD", 1, 1, None, 0, 0, None, None]],
+                    [["pos", 6, t3 + 60_001, None, "tBTCUSD", 1, 1, None, 0, 0, None, None]],
                 ]
                 return [r for r in rows if s <= r[0][2] <= int(p.get("end", t3 + 5000))]
             return []
@@ -143,7 +153,6 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
     assert liq_2021["symbol"].to_pylist() == ["tBTCUSD"]
 
     # Incremental sync dry-run into t3 without hitting real Kaggle CLI
-    monkeypatch.setattr("bfx_lakehouse.cli.dataset_exists", lambda *_: False)
     monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: t3)
     sync_state = tmp_path / "sync_state.json"
     sync_state.write_text(json.dumps({"last_successful_sync_ms": 0}), encoding="utf-8")
@@ -151,6 +160,17 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
     prev_manifest.write_text(
         (staging / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
     )
+
+    rejected = tmp_path / "rejected"
+    shutil.copytree(staging, rejected)
+    transient_empty = True
+    with pytest.raises(RuntimeError, match="dropped .* prior bar_status observation"):
+        main([
+            "incremental-sync", "--sync-state", str(sync_state),
+            "--prev-manifest", str(prev_manifest), "--staging-dir", str(rejected),
+            "--force", "--skip-download", "--dry-run",
+        ])
+    transient_empty = False
 
     main(
         [
@@ -169,7 +189,10 @@ def test_end_to_end_discover_worker_build_and_dry_sync(tmp_path: Path, monkeypat
     btc_updated = read_vortex_table(staging / "data/ohlcv_1m/tBTCUSD/2021.vortex")
     assert btc_updated.num_rows == 4
     liq_updated = read_vortex_table(staging / "data/liquidations/2021.vortex")
-    assert liq_updated["symbol"].to_pylist() == ["tBTCUSD", "tETHUSD"]
+    assert liq_updated["symbol"].to_pylist() == ["tBTCUSD", "tETHUSD", "tBTCUSD"]
+    assert liq_updated["pos_id"].to_pylist() == [2, 3, 4]
+    updated = json.loads((staging / "manifest.json").read_text(encoding="utf-8"))
+    assert updated["collection_end_exclusive_ms"] == t3 + 60_000
 
 
 def test_completed_ids_requires_parquet_and_download_raises_on_error(
@@ -202,6 +225,7 @@ def test_incremental_sync_checks_prior_year_sha256_and_fetches_60s_snap_slack(
     import pytest
 
     from bfx_lakehouse.manifest import build_dataset_manifest
+    from bfx_lakehouse.pagination import fetch_funding_stats_reverse
     from bfx_lakehouse.vortex_io import write_vortex_compact
 
     staging = tmp_path / "staging"
@@ -243,7 +267,6 @@ def test_incremental_sync_checks_prior_year_sha256_and_fetches_60s_snap_slack(
         }
     )
     write_vortex_compact(tampered, staging / "data/ohlcv_1m/tBTCUSD/2025.vortex")
-    monkeypatch.setattr("bfx_lakehouse.cli.dataset_exists", lambda *_: False)
     monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: h_cur)
     with pytest.raises(RuntimeError, match="SHA256"):
         main(
@@ -278,7 +301,7 @@ def test_incremental_sync_checks_prior_year_sha256_and_fetches_60s_snap_slack(
             if path.endswith("pub:list:pair:futures"):
                 return [[]]
             if "/funding/stats/" in path:
-                return [
+                rows = [
                     [h_cur, None, None, 1e-6, 10.0, None, None, 100.0, 50.0, None, None, 5.0],
                     [h_prev, None, None, 1e-6, 10.0, None, None, 100.0, 50.0, None, None, 5.0],
                     [
@@ -296,11 +319,12 @@ def test_incremental_sync_checks_prior_year_sha256_and_fetches_60s_snap_slack(
                         5.0,
                     ],
                 ]
+                return [row for row in rows if row[0] <= params["end"]]
             return []
 
-    def spy_reverse(client, path, start_ms, end_ms, limit=250):
+    def spy_reverse(client, path, start_ms, end_ms, **options):
         captured_fstats_starts.append(start_ms)
-        return client.get_json("funding_stats", path, {"end": end_ms})
+        return fetch_funding_stats_reverse(client, path, start_ms, end_ms, **options)
 
     monkeypatch.setattr("bfx_lakehouse.cli.BitfinexClient", SnapClient)
     monkeypatch.setattr("bfx_lakehouse.cli.fetch_funding_stats_reverse", spy_reverse)
@@ -391,7 +415,7 @@ def test_build_lakehouse_rejects_incomplete_manifest_and_worker_skips_remote_lea
         )
 
 
-def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
+def test_incremental_sync_daily_cadence_anomalies_and_multiyear_seed(
     tmp_path: Path, monkeypatch
 ) -> None:
     import pyarrow as pa
@@ -402,10 +426,10 @@ def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
     staging = tmp_path / "staging"
     # 2021 has non-null close=50.0; 2022..2025 has only NULLs -> multiyear lookback finds 50.0!
     t21 = START_2021_MS
-    t26 = 1767225600000 + 2 * 3_600_000  # 2026-01-01 02:00:00Z
+    t26 = 1767225600000 + 5 * 3_600_000  # 2026-01-01 05:00:00Z
     last_sync = t26
-    # 9d 23h 15m later (within 2h cron jitter slack -> SHOULD sync, NOT skip!)
-    now_jitter = last_sync + (10 * 86_400_000) - (45 * 60_000)
+    # The previous run was late. The next scheduled day should still sync after 21 hours.
+    next_day = last_sync + 21 * 3_600_000
 
     def make_tbl(ts: int, close_val: float | None, status: int) -> pa.Table:
         return pa.table(
@@ -443,11 +467,11 @@ def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
         def get_json(self, bucket: str, path: str, params: dict | None = None):
             p = dict(params or {})
             s = int(p.get("start", 0))
-            e = int(p.get("end", now_jitter + 1))
+            e = int(p.get("end", next_day + 1))
             if path.endswith("pub:list:pair:futures"):
                 return [["BTCF0:USTF0"]]
             if "/v2/candles/trade:1m:tETHUSD/" in path:
-                # Keep exchange alive at 01:00Z and 01:01Z while tBTCUSD is quiet
+                # Keep the exchange alive at 04:00Z and 04:01Z while tBTCUSD is quiet.
                 rows = [
                     [t26 - 3_600_000, 3000.0, 3000.0, 3000.0, 3000.0, 1.0],
                     [t26 - 3_540_000, 3000.0, 3000.0, 3000.0, 3000.0, 1.0],
@@ -455,7 +479,7 @@ def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
                 return [r for r in rows if s <= r[0] <= e]
             if "/v2/candles/trade:1m:tBTCUSD/" in path:
                 # Seed 50.0 from 2021 across quiet 2026 gap, plus clamped high anomaly
-                rows = [[now_jitter, 50.0, 55.0, 49.0, 48.0, 1.0]]
+                rows = [[next_day, 50.0, 55.0, 49.0, 48.0, 1.0]]
                 return [r for r in rows if s <= r[0] <= e]
             if "/v2/liquidations/hist" in path:
                 rows = [
@@ -463,7 +487,7 @@ def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
                         [
                             "pos",
                             1,
-                            now_jitter - 1000,
+                            next_day - 1000,
                             None,
                             "tBTCF0:USTF0",
                             1.0,
@@ -480,30 +504,244 @@ def test_incremental_sync_cron_jitter_slack_anomalies_and_multiyear_seed(
             return []
 
     monkeypatch.setattr("bfx_lakehouse.cli.BitfinexClient", JitterClient)
-    monkeypatch.setattr("bfx_lakehouse.cli.dataset_exists", lambda *_: False)
-    monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: now_jitter)
-
-    main(
-        [
-            "incremental-sync",
-            "--sync-state",
-            str(sync_state),
-            "--prev-manifest",
-            str(prev_path),
-            "--staging-dir",
-            str(staging),
-            "--skip-download",
-            "--dry-run",
-        ]
+    args = [
+        "incremental-sync",
+        "--sync-state", str(sync_state),
+        "--prev-manifest", str(prev_path),
+        "--staging-dir", str(staging),
+        "--skip-download", "--dry-run",
+    ]
+    monkeypatch.setattr(
+        "bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: last_sync + 18 * 3_600_000,
     )
+    main(args)
+    assert not (staging / "manifest.json").exists()
+
+    monkeypatch.setattr("bfx_lakehouse.cli.floor_completed_minute_ms", lambda *_: next_day)
+    main(args)
     out_manifest = json.loads((staging / "manifest.json").read_text(encoding="utf-8"))
-    # Must NOT have skipped (manifest regenerated for now_jitter) and must track anomalies!
-    assert out_manifest["target_end_ms"] == now_jitter
+    assert out_manifest["target_end_ms"] == next_day
     assert out_manifest["anomalies"]["ohlc_clamped"] >= 1
     assert out_manifest["anomalies"]["futures_filtered"] >= 1
-    # Verify multi-year lookback seeded 50.0 into bar_status=1 at t26 - 3_600_000 (01:00Z)!
+    # The multi-year lookback seeds 50.0 into the 04:00Z filled bar.
     btc_26 = read_vortex_table(base / "2026.vortex").to_pydict()
     assert btc_26["close"][1] == 50.0 and btc_26["bar_status"][1] == 1
 
 
+def test_saturated_liquidation_ms_blocks_completeness_unless_explicitly_allowed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pytest
 
+    from bfx_lakehouse.checkpoint import write_raw_chunk_parquet
+    from bfx_lakehouse.chunks import ChunkSpec
+
+    t0 = START_2021_MS
+    raw_dir = tmp_path / "raw"
+    chunk = ChunkSpec(
+        "liq_overflow",
+        "liquidations:global",
+        "liquidations",
+        "liquidations",
+        "global",
+        "",
+        t0,
+        t0 + 60_000,
+        0,
+    )
+    row = ["pos", 9, t0 + 500, None, "tBTCUSD", 1.0, 30000.0, None, 1, 1, None, None]
+    write_raw_chunk_parquet(
+        chunk,
+        [row],
+        raw_dir,
+        ms_overflow_warnings=1,
+        overflow_timestamps_ms=[t0 + 500],
+    )
+    disc_path = tmp_path / "disc.json"
+    disc_path.write_text("{}", encoding="utf-8")
+    fut_path = tmp_path / "fut.json"
+    fut_path.write_text("[]", encoding="utf-8")
+
+    # By default, build-lakehouse MUST refuse claiming complete when overflow_timestamps_ms > 0
+    with pytest.raises(RuntimeError, match="overflow"):
+        main(
+            [
+                "build-lakehouse",
+                "--raw-dir",
+                str(raw_dir),
+                "--discovery-json",
+                str(disc_path),
+                "--futures-json",
+                str(fut_path),
+                "--out-dir",
+                str(tmp_path / "out_blocked"),
+                "--end-utc",
+                str(t0),
+            ]
+        )
+
+    # With explicit --allow-unresolved-overflow, records unresolved interval in manifest
+    out_ok = tmp_path / "out_allowed"
+    main(
+        [
+            "build-lakehouse",
+            "--raw-dir",
+            str(raw_dir),
+            "--discovery-json",
+            str(disc_path),
+            "--futures-json",
+            str(fut_path),
+            "--out-dir",
+            str(out_ok),
+            "--end-utc",
+            str(t0),
+            "--allow-unresolved-overflow",
+        ]
+    )
+    m = json.loads((out_ok / "manifest.json").read_text(encoding="utf-8"))
+    assert m["completeness_verified"] is False
+    assert m["unresolved_overflow_timestamps_ms"] == [t0 + 500]
+
+
+def test_orchestrator_scopes_expected_ids_keeps_failed_kaggle_slot_and_resumes_partial_chunk(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from bfx_lakehouse.chunks import ChunkSpec
+    from bfx_lakehouse.cli import _run_worker_loop
+    from bfx_lakehouse.http_client import BucketRateLimitedError
+
+    # 1. Orchestrator must NOT treat stale assets from old runs as completing requested chunks,
+    #    and failed Kaggle harvest MUST retain the slot instead of overwriting it with a new push.
+    chunks = [
+        ChunkSpec("req_1", "ohlcv:tBTCUSD", "candles", "candles", "tBTCUSD", "", 0, 120_000, 3)
+    ]
+    manifest_file = tmp_path / "tasks.json"
+    manifest_file.write_text(
+        json.dumps({"end_ms": 120_000, "chunk_count": 1, "chunks": [chunks[0].to_dict()]}),
+        encoding="utf-8",
+    )
+    pushed_slots: list[tuple[int, list[str]]] = []
+    downloaded_refs: list[tuple[str, int | None]] = []
+
+    monkeypatch.setattr("bfx_lakehouse.cli.ensure_checkpoint_release", lambda *_: None)
+    monkeypatch.setattr("bfx_lakehouse.cli.upload_checkpoint_files", lambda *_a, **_kw: None)
+    monkeypatch.setattr("bfx_lakehouse.cli.download_release_asset_matches", lambda *_a, **_kw: None)
+    # Unrelated chunk "old_99" is complete in release, NOT "req_1"!
+    monkeypatch.setattr(
+        "bfx_lakehouse.cli.CheckpointPoller",
+        lambda *_a, **_kw: SimpleNamespace(
+            poll=lambda: {"old_99.meta.json", "old_99.parquet"},
+            verified_completed=lambda *_, **__: set(),
+        ),
+    )
+    monkeypatch.setattr("bfx_lakehouse.cli._list_gh_worker_runs", lambda *_: [])
+    monkeypatch.setattr("bfx_lakehouse.cli._dispatch_gh_worker", lambda *_a, **_kw: None)
+    # Keep local runner idle so Kaggle path runs deterministically
+    monkeypatch.setattr(
+        "bfx_lakehouse.cli._run_worker_loop",
+        lambda *_a, **_kw: {"outcome": "done", "completed": []},
+    )
+
+    k_statuses = iter(["complete", "complete"])
+    monkeypatch.setattr(
+        "bfx_lakehouse.cli.get_kernel_status", lambda *_: next(k_statuses, "running")
+    )
+
+    def fake_push(bundle_dir: Path, timeout_seconds: int = 1800):
+        slot = int(bundle_dir.name.split("_")[-1])
+        meta_txt = (bundle_dir / "worker.py").read_text(encoding="utf-8")
+        assert "req_1" in meta_txt
+        pushed_slots.append((slot, ["req_1"]))
+        return 77
+
+    monkeypatch.setattr("bfx_lakehouse.cli.push_kernel_versioned", fake_push)
+
+    def failing_harvest(kref: str, dest: Path, version: int | None = None):
+        downloaded_refs.append((kref, version))
+        raise RuntimeError("transient kaggle output error")
+
+    monkeypatch.setattr("bfx_lakehouse.cli.download_kernel_output", failing_harvest)
+
+    work_dir = tmp_path / "work"
+    elapsed = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(
+        "bfx_lakehouse.cli.time",
+        SimpleNamespace(monotonic=lambda: elapsed, time=lambda: elapsed, sleep=advance),
+    )
+
+    main(
+        [
+            "orchestrate-backfill",
+            "--repo",
+            "wip-bunker-42/repo",
+            "--manifest",
+            str(manifest_file),
+            "--work-dir",
+            str(work_dir),
+            "--max-gh-workers",
+            "0",
+            "--kaggle-slots",
+            "1",
+            "--enable-kaggle",
+            "--max-runtime-minutes",
+            "0.02",
+            "--poll-seconds",
+            "1",
+        ]
+    )
+    bstatus = json.loads((work_dir / "backfill_status.json").read_text(encoding="utf-8"))
+    assert bstatus["complete"] is False and bstatus["completed_chunks"] == 0
+    # Must push to slot 1 ONCE; after harvest failure must NOT overwrite slot 1 with a second push!
+    assert len(pushed_slots) == 1
+    assert downloaded_refs and downloaded_refs[0][1] == 77
+    slots_saved = json.loads((work_dir / "kaggle_slots_state.json").read_text(encoding="utf-8"))
+    assert "1" in slots_saved and slots_saved["1"]["version"] == 77
+
+    # A mid-chunk rate limit writes partial state so a retry can start at the saved cursor.
+    calls_seen: list[int] = []
+
+    class ResumingClient:
+        def __init__(self, *_, **__):
+            self.blocked = set()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def is_bucket_blocked(self, _b: str) -> bool:
+            return _b in self.blocked
+
+        def mark_bucket_blocked(self, _b: str) -> None:
+            self.blocked.add(_b)
+
+        def get_json(self, _b: str, _p: str, params: dict | None = None):
+            s = int((params or {})["start"])
+            calls_seen.append(s)
+            if s == 0:
+                return [[0, 1.0, 2.0, 3.0, 0.5, 1.0]]
+            if s == 1 and len(calls_seen) == 2:
+                raise BucketRateLimitedError("candles", 429, "limit")
+            if s == 1:
+                return [[60_000, 2.0, 3.0, 4.0, 1.0, 2.0]]
+            return []
+
+    monkeypatch.setattr("bfx_lakehouse.cli.BitfinexClient", ResumingClient)
+    wdir = tmp_path / "worker_resume"
+    r1 = _run_worker_loop([chunks[0]], wdir)
+    assert r1["completed"] == []
+    assert (wdir / "req_1.part.meta.json").exists()
+
+    # Worker 2 resumes from cursor=1, never re-requests start=0!
+    r2 = _run_worker_loop([chunks[0]], wdir)
+    assert r2["completed"] == ["req_1"]
+    assert 0 not in calls_seen[2:]
+    assert not (wdir / "req_1.part.meta.json").exists()

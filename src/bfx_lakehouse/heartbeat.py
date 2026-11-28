@@ -62,7 +62,9 @@ def build_exchange_heartbeat(
     )
 
 
-def covered_minutes_from_chunks(chunk_metas: list[dict], series_id: str) -> list[tuple[int, int]]:
+def covered_minutes_from_chunks(
+    chunk_metas: list[dict], series_id: str, *, merge: bool = True
+) -> list[tuple[int, int]]:
     """Return sorted, merged half-open [start_ms, end_ms) intervals with status == COMPLETE."""
     raw_intervals = sorted(
         (int(m["start_ms"]), int(m["end_ms"]))
@@ -71,8 +73,8 @@ def covered_minutes_from_chunks(chunk_metas: list[dict], series_id: str) -> list
         and m.get("status") == "COMPLETE"
         and int(m["end_ms"]) > int(m["start_ms"])
     )
-    if not raw_intervals:
-        return []
+    if not raw_intervals or not merge:
+        return raw_intervals
 
     merged: list[tuple[int, int]] = [raw_intervals[0]]
     for s, e in raw_intervals[1:]:

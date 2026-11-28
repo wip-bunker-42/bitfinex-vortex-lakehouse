@@ -1,12 +1,12 @@
-name: Incremental 10-Day Sync
+name: Daily Incremental Sync
 
 on:
   schedule:
-    - cron: "0 2 */2 * *"
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "Bypass the 10-day elapsed check and sync immediately"
+        description: "Sync even if the current UTC day has already been synced"
         type: boolean
         required: false
         default: false
@@ -14,15 +14,21 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: lakehouse-publisher
+  queue: max
+
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Free unused runner disk space
         run: |
@@ -33,26 +39,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Configure Kaggle token file
-        run: |
-          mkdir -p ~/.kaggle
-          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
-          chmod 600 ~/.kaggle/access_token
-
       - name: Install package and Kaggle CLI
         run: |
           python -m pip install --upgrade pip
-          pip install -e . kaggle
+          pip install -e ".[kaggle]"
 
-      - name: Run 10-day incremental sync with zero-loss gate
+      - name: Run daily incremental sync with zero-loss gate
+        env:
+          FORCE_SYNC: ${{ inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
           FORCE_FLAG=""
-          if [ "${{ inputs.force }}" = "true" ]; then
+          if [ "$FORCE_SYNC" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           bfx-lakehouse incremental-sync \
             --sync-state state/sync_state.json \
             --prev-manifest state/manifest.json \
+            --publish-journal-repo "$GITHUB_REPOSITORY" \
             --staging-dir staging \
             $FORCE_FLAG
 
@@ -62,7 +67,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state/sync_state.json state/manifest.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: 10-day incremental sync state update"
-            git pull --rebase origin main
-            git push
+            git commit -m "chore: daily incremental sync state update"
+            for attempt in 1 2 3; do
+              echo "Pushing verified state (attempt $attempt of 3)"
+              if git push origin main; then exit 0; fi
+              git pull --rebase origin main
+            done
+            exit 1
           fi

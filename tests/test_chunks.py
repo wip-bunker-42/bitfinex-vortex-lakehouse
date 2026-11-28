@@ -91,7 +91,10 @@ def test_discovery_finds_starts_and_futures_set() -> None:
                     return [[end - 60000, None, None, 1e-6], [launch, None, None, 1e-6]]
                 return []
             if "/funding/stats/" in path:
-                return [[1609459500000, None, None, 1e-6]]
+                return (
+                    [[1609459500000, None, None, 1e-6]]
+                    if int((params or {})["end"]) >= 1609459500000 else []
+                )
             if "tUDCUST" in path:
                 return [[1609464660000, 1.0, 1.0, 1.0, 1.0, 2.0]]
             if "a120:p2:p120" in path:
@@ -132,5 +135,78 @@ def test_probe_funding_stats_start_preserves_jan_01_when_full_250_hours() -> Non
         HourlyClient(), start_floor_ms=t0, end_ms=t0 + 60 * 86400_000
     )
     assert disc["funding_stats:fUSD"].earliest_ms == t0
-    assert DEFAULT_SLICE_DAYS["liquidations"] <= 14
+    assert DEFAULT_SLICE_DAYS["liquidations"] <= 2
 
+
+def test_list_checkpoint_assets_raises_on_api_error_and_caches_etag(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    import pytest
+
+    from bfx_lakehouse.checkpoint import (
+        CheckpointPoller,
+        list_checkpoint_assets,
+        upload_checkpoint_files,
+    )
+
+    # 1. Quota / HTTP error MUST raise RuntimeError, NEVER return empty set!
+    def fail_run(cmd, **_):
+        return SimpleNamespace(returncode=1, stdout="", stderr="API rate limit exceeded")
+
+    monkeypatch.setattr("bfx_lakehouse.checkpoint.subprocess.run", fail_run)
+    with pytest.raises(RuntimeError, match="rate limit|Failed"):
+        list_checkpoint_assets("wip-bunker-42/repo", "checkpoints-v1")
+
+    # 2. Poller uses ETag -> 304 reuses cached assets & shard upload sends .meta.json AFTER .parquet
+    calls: list[list[str]] = []
+    etag_step = 0
+
+    def poller_run(cmd, **_):
+        nonlocal etag_step
+        calls.append(cmd)
+        s = " ".join(cmd)
+        if "releases/tags/" in s:
+            return SimpleNamespace(returncode=0, stdout="42\n", stderr="")
+        if "/assets" in s:
+            if any("If-None-Match" in str(a) for a in cmd):
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="HTTP/2.0 304 Not Modified\r\netag: \"e1\"\r\n\r\n",
+                    stderr="",
+                )
+            etag_step += 1
+            return SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    'HTTP/2.0 200 OK\r\netag: "e1"\r\n\r\n'
+                    '[{"name": "c1.parquet"}, {"name": "c1.meta.json"}]'
+                ),
+                stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("bfx_lakehouse.checkpoint.subprocess.run", poller_run)
+    poller = CheckpointPoller("wip-bunker-42/repo", "checkpoints-v1", target_chunk_ids=["c1"])
+    a1 = poller.poll()
+    a2 = poller.poll()
+    assert a1 == {"c1.parquet", "c1.meta.json"}
+    assert a2 == {"c1.parquet", "c1.meta.json"}
+    assert etag_step == 1  # second poll hit 304 without re-downloading!
+
+    # Upload order: data (.parquet) uploaded in separate call BEFORE .meta.json receipt
+    pq_file = tmp_path / "c1.parquet"
+    meta_file = tmp_path / "c1.meta.json"
+    pq_file.write_bytes(b"pq")
+    meta_file.write_text("{}", encoding="utf-8")
+    upload_cmds: list[list[str]] = []
+    monkeypatch.setattr(
+        "bfx_lakehouse.checkpoint._run_gh", lambda args: upload_cmds.append(args) or ""
+    )
+    upload_checkpoint_files(
+        "wip-bunker-42/repo", "checkpoints-v1", [meta_file, pq_file], chunk_id="c1"
+    )
+    assert len(upload_cmds) == 2
+    assert str(pq_file) in upload_cmds[0] and str(meta_file) not in upload_cmds[0]
+    assert str(meta_file) in upload_cmds[1]

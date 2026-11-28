@@ -1,4 +1,5 @@
 name: Backfill Worker
+run-name: Backfill ${{ inputs.lease_id }}
 
 on:
   workflow_dispatch:
@@ -10,6 +11,10 @@ on:
         description: "Checkpoint release base tag"
         required: false
         default: "checkpoints-v1"
+      lease_id:
+        description: "Coordinator assignment identifier"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -34,14 +39,25 @@ jobs:
           pip install -e .
 
       - name: Download task manifest and execute worker batch
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CHUNK_IDS: ${{ inputs.chunk_ids }}
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "Invalid release tag" >&2
+            exit 1
+          fi
+          if [[ ! "$CHUNK_IDS" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*(,[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ ]]; then
+            echo "Invalid chunk ID list" >&2
+            exit 1
+          fi
           mkdir -p work/out
-          gh release download "${{ inputs.release_tag }}" -R "${{ github.repository }}" -p "tasks_manifest.json" -D work --clobber
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p "tasks_manifest.json" -D work --clobber
           bfx-lakehouse run-worker \
             --manifest work/tasks_manifest.json \
             --out-dir work/out \
-            --chunk-ids "${{ inputs.chunk_ids }}" \
-            --release-repo "${{ github.repository }}" \
-            --release-tag "${{ inputs.release_tag }}" \
+            --chunk-ids "$CHUNK_IDS" \
+            --release-repo "$GITHUB_REPOSITORY" \
+            --release-tag "$RELEASE_TAG" \
             --max-minutes 35
           cat work/out/worker_result.json

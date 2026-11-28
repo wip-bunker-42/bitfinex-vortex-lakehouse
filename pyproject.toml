@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bfx-lakehouse"
 version = "0.1.0"
-description = "Distributed Bitfinex spot/margin/funding Vortex lakehouse builder and 10-day Kaggle sync pipeline"
+description = "Distributed Bitfinex spot/margin/funding Vortex lakehouse builder with daily Kaggle sync"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -14,10 +14,12 @@ dependencies = [
   "pyarrow>=17.0.0",
   "polars>=1.9.0",
   "tzdata>=2024.1",
-  "vortex-data>=0.40.0",
+  "vortex-data==0.95.0",
 ]
 
 [project.optional-dependencies]
+# Kaggle 2.2.5 still imports six without declaring it as a dependency.
+kaggle = ["kaggle==2.2.5", "six>=1.16"]
 dev = [
   "pytest>=8.0.0",
   "ruff>=0.6.0",
@@ -26,8 +28,9 @@ dev = [
 [project.scripts]
 bfx-lakehouse = "bfx_lakehouse.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+package-dir = {"" = "src", "bfx_lakehouse.kaggle_worker" = "kaggle_worker"}
+packages = ["bfx_lakehouse", "bfx_lakehouse.kaggle_worker"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

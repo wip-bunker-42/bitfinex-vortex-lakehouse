@@ -2,7 +2,7 @@ name: Keepalive Watchdog
 
 on:
   schedule:
-    - cron: "0 0 1 * *"
+    - cron: "0 0 * * *"
   workflow_dispatch:
 
 permissions:
@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Refresh activity if repo idle >= 45 days
         run: |
@@ -26,5 +28,8 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add state/keepalive.txt
             git commit -m "chore: keepalive commit to prevent 60-day schedule disable [skip ci]"
-            git push
+            if ! git push; then
+              git pull --rebase origin "$GITHUB_REF_NAME"
+              git push
+            fi
           fi

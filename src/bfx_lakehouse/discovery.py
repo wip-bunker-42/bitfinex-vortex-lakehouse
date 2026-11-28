@@ -76,10 +76,19 @@ def fetch_futures_symbol_set(client: JsonFetcher) -> set[str]:
     return result
 
 
+def _require_list(rows: object, path: str) -> list:
+    if not isinstance(rows, list):
+        raise ValueError(f"Expected list response from {path}, got {type(rows).__name__}")
+    return rows
+
+
 def _probe_forward_start(
     client: JsonFetcher, bucket: str, path: str, start_floor_ms: int
 ) -> int | None:
-    rows = client.get_json(bucket, path, {"sort": 1, "start": start_floor_ms, "limit": 1})
+    rows = _require_list(
+        client.get_json(bucket, path, {"sort": 1, "start": start_floor_ms, "limit": 1}),
+        path,
+    )
     if not rows:
         return None
     return max(start_floor_ms, int(rows[0][0]))
@@ -88,39 +97,43 @@ def _probe_forward_start(
 def _probe_funding_stats_start(
     client: JsonFetcher, path: str, start_floor_ms: int, end_ms: int
 ) -> int | None:
-    probe_end = min(end_ms, start_floor_ms + 10 * DAY_MS)
-    jan_rows = client.get_json("funding_stats", path, {"end": probe_end, "limit": 250})
-    if jan_rows:
-        oldest = min(int(r[0]) for r in jan_rows)
-        while len(jan_rows) >= 250 and oldest > start_floor_ms:
-            next_end = oldest - 1
-            if next_end < start_floor_ms:
-                break
-            jan_rows = client.get_json("funding_stats", path, {"end": next_end, "limit": 250})
-            if not jan_rows:
-                break
-            oldest = min(oldest, *(int(r[0]) for r in jan_rows))
-        return start_floor_ms if oldest <= start_floor_ms + 3_600_000 else max(
-            start_floor_ms, oldest - DAY_MS
-        )
-
-    # Coarse binary search over [start_floor_ms, end_ms] to locate delayed launch (e.g., fSOL)
-    latest = client.get_json("funding_stats", path, {"end": end_ms, "limit": 1})
-    if not latest:
+    if start_floor_ms >= end_ms:
         return None
 
-    lo = start_floor_ms
-    hi = end_ms
-    best = int(latest[0][0])
-    while hi - lo > 14 * DAY_MS:
-        mid = (lo + hi) // 2
-        probe = client.get_json("funding_stats", path, {"end": mid, "limit": 250})
-        if probe:
-            best = min(best, *(int(r[0]) for r in probe))
-            hi = mid
-        else:
-            lo = mid
-    return max(start_floor_ms, best - 14 * DAY_MS)
+    def probe(cursor: int) -> list[int]:
+        rows = _require_list(
+            client.get_json("funding_stats", path, {"end": cursor, "limit": 250}),
+            path,
+        )
+        timestamps = [int(row[0]) for row in rows]
+        if any(ts > cursor for ts in timestamps):
+            raise ValueError(f"Funding discovery page exceeded its end cursor {cursor}: {path}")
+        return [ts for ts in timestamps if ts >= start_floor_ms]
+
+    first_end = min(end_ms - 1, start_floor_ms + 10 * DAY_MS)
+    observed = probe(first_end)
+    if not observed and first_end < end_ms - 1:
+        # Find a small window near delayed launches before walking the actual older pages.
+        observed = probe(end_ms - 1)
+        if observed:
+            lo, hi = first_end, min(observed)
+            while hi - lo > DAY_MS:
+                mid = (lo + hi) // 2
+                earlier = probe(mid)
+                if earlier:
+                    observed = earlier
+                    hi = min(earlier)
+                else:
+                    lo = mid
+    if not observed:
+        return None
+    oldest = min(observed)
+    while oldest > start_floor_ms:
+        earlier = probe(oldest - 1)
+        if not earlier:
+            break
+        oldest = min(earlier)
+    return max(start_floor_ms, (oldest // DAY_MS) * DAY_MS)
 
 
 def discover_all_series_starts(

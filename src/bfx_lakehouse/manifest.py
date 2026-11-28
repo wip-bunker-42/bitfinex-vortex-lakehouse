@@ -76,6 +76,8 @@ def build_dataset_manifest(
     target_end_ms: int,
     version_label: str,
     anomalies: dict[str, int] | None = None,
+    unresolved_overflow_timestamps_ms: list[int] | None = None,
+    collection_end_exclusive_ms: int | None = None,
 ) -> dict:
     """Build complete dataset manifest.json structure for all .vortex files under data/."""
     data_dir = dataset_root / "data"
@@ -85,11 +87,17 @@ def build_dataset_manifest(
             rel = abs_path.relative_to(dataset_root).as_posix()
             files[rel] = summarize_vortex_file(rel, abs_path)
 
+    overflows = sorted({int(x) for x in (unresolved_overflow_timestamps_ms or [])})
     return {
         "schema_version": 1,
         "version_label": version_label,
         "generated_at_utc": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "target_end_ms": int(target_end_ms),
+        "collection_end_exclusive_ms": collection_end_exclusive_ms,
+        "completeness_verified": not overflows and not bool(
+            (anomalies or {}).get("liquidations_ms_overflow")
+        ),
+        "unresolved_overflow_timestamps_ms": overflows,
         "file_count": len(files),
         "total_bytes": sum(info["bytes"] for info in files.values()),
         "total_rows": sum(info["row_count"] for info in files.values()),

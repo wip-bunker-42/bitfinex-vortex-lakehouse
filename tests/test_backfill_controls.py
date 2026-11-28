@@ -1,0 +1,116 @@
+import json
+import re
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
+
+import pytest
+
+from bfx_lakehouse.catalog import START_2021_MS
+from bfx_lakehouse.chunks import make_chunk_id
+from bfx_lakehouse.cli import main
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_dispatch_accepts_canonical_funding_metric_chunk_ids() -> None:
+    workflow = (ROOT / ".github/workflows/backfill-worker.yml").read_text(encoding="utf-8")
+    match = re.search(r'"\$CHUNK_IDS" =~ (\S+)', workflow)
+    assert match is not None
+    pattern = match.group(1)
+    good = [
+        make_chunk_id(f"fmetric:fUSD:{metric}", 0, 60_000)
+        for metric in ("funding.size", "credits.size")
+    ]
+    assert re.fullmatch(pattern, ",".join(good))
+    assert re.fullmatch(pattern, "../outside") is None
+
+
+def test_vortex_requirement_uses_the_tested_compact_writer() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    requirement = next(
+        value for value in config["project"]["dependencies"] if value.startswith("vortex-data")
+    )
+    import vortex as vx
+
+    assert requirement == f"vortex-data=={version('vortex-data')}"
+    assert callable(vx.io.VortexWriteOptions.compact)
+
+
+def test_builder_rejects_explicit_cutoff_conflicting_with_tasks_manifest(tmp_path: Path) -> None:
+    tasks = tmp_path / "tasks.json"
+    tasks.write_text(
+        json.dumps({"start_ms": START_2021_MS, "end_ms": START_2021_MS + 180_000, "chunks": []}),
+        encoding="utf-8",
+    )
+    seed = tmp_path / "source.json"
+    seed.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="cutoff.*tasks manifest"):
+        main([
+            "build-lakehouse",
+            "--tasks-manifest", str(tasks),
+            "--raw-dir", str(tmp_path / "raw"),
+            "--discovery-json", str(seed),
+            "--futures-json", str(seed),
+            "--out-dir", str(tmp_path / "out"),
+            "--end-utc", str(START_2021_MS),
+        ])
+
+
+def test_prepare_rejects_a_frozen_plan_for_different_bounds(tmp_path: Path, monkeypatch) -> None:
+    from bfx_lakehouse import cli
+
+    plan = tmp_path / "tasks_manifest.json"
+    plan.write_text(
+        json.dumps({"start_ms": START_2021_MS, "end_ms": START_2021_MS + 180_000, "chunks": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "ensure_named_release", lambda *_: None)
+    monkeypatch.setattr(cli, "download_release_asset_matches", lambda *_, **_kw: None)
+    with pytest.raises(ValueError, match="frozen backfill scope"):
+        main([
+            "prepare-backfill",
+            "--repo", "owner/repo",
+            "--work-dir", str(tmp_path),
+            "--start-utc", str(START_2021_MS),
+            "--end-utc", str(START_2021_MS + 120_000),
+        ])
+
+
+def test_github_lease_survives_long_queue_and_recovers_run_id(monkeypatch) -> None:
+    from bfx_lakehouse import cli
+
+    jobs = {"saved": {"chunks": ["c1"], "run_id": None, "reserved_at": 1.0}}
+    runs = [{"databaseId": 42, "displayTitle": "Backfill saved", "status": "queued"}]
+    cli._reconcile_github_leases("owner/repo", jobs, runs, now=4_000)
+    assert jobs["saved"]["run_id"] == 42
+
+    monkeypatch.setattr(cli, "_get_gh_worker_status", lambda repo, run: "in_progress")
+    cli._reconcile_github_leases("owner/repo", jobs, [], now=8_000)
+    assert "saved" in jobs
+
+    runs[0]["status"] = "completed"
+    cli._reconcile_github_leases("owner/repo", jobs, runs, now=12_000)
+    assert jobs == {}
+
+
+def test_kaggle_ambiguous_dispatch_only_releases_after_confirmed_absence(monkeypatch) -> None:
+    from bfx_lakehouse import cli
+    from bfx_lakehouse.kaggle_ops import KernelRun
+
+    assignment = {"chunks": ["c1"], "version": None, "attempt_id": "attempt",
+                  "reserved_at": 100.0}
+    monkeypatch.setattr(cli, "get_latest_kernel_run", lambda _: None)
+    assert cli._poll_kaggle_lease("owner/worker", assignment, now=101)[0] == "wait"
+    assert cli._poll_kaggle_lease("owner/worker", assignment, now=500)[0] == "release"
+
+    monkeypatch.setattr(
+        cli, "get_latest_kernel_run",
+        lambda _: KernelRun(7, "queued", "ATTEMPT_ID = 'attempt'\n"),
+    )
+    assert cli._poll_kaggle_lease("owner/worker", assignment, now=500)[0] == "wait"
+    assert assignment["version"] == 7
+    monkeypatch.setattr(
+        cli, "get_kernel_status", lambda ref: "complete" if ref.endswith("/7") else "",
+    )
+    assert cli._poll_kaggle_lease("owner/worker", assignment, now=501)[0] == "harvest"

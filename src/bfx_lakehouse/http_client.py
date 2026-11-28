@@ -108,18 +108,16 @@ class BitfinexClient:
     def _is_rate_limit_response(status_code: int, body_text: str) -> bool:
         if status_code == 429:
             return True
-        if status_code >= 400 and (
-            "ERR_RATE_LIMIT" in body_text
-            or "ratelimit: error" in body_text
-            or "11010" in body_text
-        ):
-            return True
         try:
             parsed = json.loads(body_text)
         except json.JSONDecodeError:
-            return False
+            return status_code >= 400 and body_text.strip().lower() in {
+                "err_rate_limit", "ratelimit: error",
+            }
         if isinstance(parsed, list) and parsed and parsed[0] == "error":
-            return True
+            code = str(parsed[1]) if len(parsed) > 1 else ""
+            msg = str(parsed[2]).lower() if len(parsed) > 2 else ""
+            return code == "11010" or "err_rate_limit" in msg or "ratelimit" in msg
         if isinstance(parsed, dict) and parsed.get("error") == "ERR_RATE_LIMIT":
             return True
         return False
@@ -166,12 +164,20 @@ class BitfinexClient:
 
             resp.raise_for_status()
             try:
-                return resp.json()
+                parsed = resp.json()
             except json.JSONDecodeError as exc:
                 last_exc = exc
                 if attempt >= self.max_retries:
                     raise
                 self._sleep(min(4.0, 1.0 * (2**attempt)))
+                continue
+            if isinstance(parsed, list) and parsed and parsed[0] == "error":
+                raise httpx.HTTPStatusError(
+                    f"Bitfinex API error on {path}: {parsed}",
+                    request=resp.request,
+                    response=resp,
+                )
+            return parsed
 
         if last_exc is not None:
             raise last_exc

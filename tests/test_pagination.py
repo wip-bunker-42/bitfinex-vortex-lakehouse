@@ -53,10 +53,11 @@ def test_liquidations_same_ms_boundary_overlap_and_none_price() -> None:
 
     client = StubClient(handler)
     res = fetch_liquidations_forward(client, 1000, 9000, limit=3)
-    assert len(res.rows) == 5
+    assert len(res.rows) == 4
     assert res.ms_overflow_warnings == 0
     assert client.requests[1][2]["start"] == 5000
-    assert client.requests[2][2]["start"] == 5001
+    assert client.requests[2][2]["start"] == 5000
+    assert client.requests[3][2]["start"] == 5001
 
 
 def test_liquidations_same_ms_full_page_overflow_advances_plus_1ms() -> None:
@@ -103,5 +104,47 @@ def test_liquidations_min_ts_below_cursor_max_ts_eq_cursor_does_not_loop() -> No
     client = StubClient(handler)
     res = fetch_liquidations_forward(client, 5000, 9000, limit=2)
     assert res.ms_overflow_warnings == 1
+    assert res.overflow_timestamps_ms == [5000]
     assert client.requests[1][2]["start"] == 5001
 
+
+def test_paginators_reject_non_list_json_payloads() -> None:
+    import pytest
+
+    for bad_payload in ({}, False, "error", 123):
+        bad_client = StubClient(lambda *_a, p=bad_payload: p)
+        with pytest.raises(ValueError, match="Expected list"):
+            fetch_forward_candles_or_stats(bad_client, "candles", "/p", 1000, 5000)
+        with pytest.raises(ValueError, match="Expected list"):
+            fetch_funding_stats_reverse(bad_client, "/v2/funding/stats/fUSD/hist", 1000, 5000)
+        with pytest.raises(ValueError, match="Expected list"):
+            fetch_liquidations_forward(bad_client, 1000, 5000)
+
+
+def test_forward_paginator_saves_incremental_page_progress_before_interruption() -> None:
+    import pytest
+
+    from bfx_lakehouse.http_client import BucketRateLimitedError
+
+    pages = iter([[[1000, 1.0], [2000, 2.0]], BucketRateLimitedError("candles", 429, "limit")])
+
+    class FlakyClient:
+        def get_json(self, *_a, **_kw):
+            nxt = next(pages)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+    saved_pages: list[tuple[list[list], int]] = []
+    with pytest.raises(BucketRateLimitedError):
+        fetch_forward_candles_or_stats(
+            FlakyClient(),
+            "candles",
+            "/p",
+            1000,
+            10000,
+            on_page=lambda rows, cursor: saved_pages.append((list(rows), cursor)),
+        )
+    assert len(saved_pages) == 1
+    assert [r[0] for r in saved_pages[0][0]] == [1000, 2000]
+    assert saved_pages[0][1] == 2001

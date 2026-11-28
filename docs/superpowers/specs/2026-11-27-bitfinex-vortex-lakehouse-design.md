@@ -15,7 +15,7 @@ Build a clean, reproducible, research-grade public financial dataset on Kaggle f
 ### Non-Goals & Anti-Goals
 - **No futures/derivatives (`F0`):** Exclude all perpetual/derivatives pairs from liquidations and market tables.
 - **No silent fake data:** Never fill exchange outages, API failures, or incomplete pagination windows as if they were zero-volume trading minutes.
-- **No data loss across updates:** Never upload a 10-day incremental slice that overwrites or drops historical `2021..current` partitions on Kaggle.
+- **No data loss across updates:** Never upload an incremental slice that overwrites or drops historical `2021..current` partitions on Kaggle.
 - **No idle worker waste:** Do not park workers in static long sleeps on 429 penalties or leave fast workers idle while bottlenecks (`liquidations`, `stats1`) run.
 - **No secret leakage:** `KAGGLE_API_TOKEN` lives exclusively in GitHub Actions Repository Secrets; Kaggle worker notebooks never receive GitHub write tokens.
 
@@ -217,9 +217,9 @@ dataset_root/
 
 ---
 
-## 5. Automated 10-Day Incremental Sync, Zero-Loss & 60-Day Keepalive
+## 5. Automated Daily Incremental Sync, Zero-Loss & 60-Day Keepalive
 
-1. **Schedule:** Workflow `incremental-sync.yml` runs on a lightweight 2-day cron gate (`0 2 */2 * *`) + `workflow_dispatch`, checking `state/sync_state.json`: if `now_utc - last_successful_sync_utc < 10 days`, exits immediately in seconds; once `>= 10 days`, runs full incremental sync. *(Using a 10-day elapsed check avoids cron calendar drift between 28/30/31-day months.)*
+1. **Schedule**. Workflow `incremental-sync.yml` runs daily at 02:00 UTC (`0 2 * * *`) and supports manual dispatch. It compares the UTC date of the current collection cutoff with the last successful sync. A repeat on the same date can run with `force=true`.
 2. **Incremental Fetch:**
    - Reads `state/manifest.json` from `main`.
    - Fetches from `max(2021_start, last_ts - 60 minutes)` to `now_utc` (capped to last completed UTC minute `floor(now, 1m) - 60s` so open in-progress candles are never frozen!) across parallel GitHub runners (and Kaggle if delta is large).
@@ -233,8 +233,8 @@ dataset_root/
      - Every `.vortex` file opens and scans cleanly via `vortex.open(...).to_arrow()`.
    - Uploads new version via `kaggle datasets version -p staging -m "..." -t -r skip` (never passing `-d`, preserving prior Kaggle versions too).
 4. **60-Day Keepalive Guarantee:**
-   - Every successful 10-day sync commits updated `state/sync_state.json` & `state/manifest.json` to `main`, naturally keeping repository commit activity every 10 days (well inside GitHub's 60-day limit).
-   - A backup `keepalive.yml` runs monthly (`0 0 1 * *`) and creates a minimal state/keepalive commit if `>= 45 days` have passed since the last commit on `main`.
+   - Every successful daily sync commits updated `state/sync_state.json` and `state/manifest.json` to `main`.
+   - The backup `keepalive.yml` runs daily at 00:00 UTC (`0 0 * * *`) and creates a keepalive commit after at least 45 days without a commit on `main`.
 
 ---
 

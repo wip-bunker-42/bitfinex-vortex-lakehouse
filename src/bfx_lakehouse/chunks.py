@@ -9,7 +9,7 @@ from bfx_lakehouse.catalog import RATE_LIMITS
 from bfx_lakehouse.discovery import DAY_MS, SeriesDiscovery
 
 DEFAULT_SLICE_DAYS: dict[str, int] = {
-    "liquidations": 7,
+    "liquidations": 1,
     "stats1": 180,
     "funding_stats": 365,
     "candles": 365,

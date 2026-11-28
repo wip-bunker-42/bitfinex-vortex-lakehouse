@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build a public GitHub repository (`wip-bunker-42/bitfinex-vortex-lakehouse`) and automated distributed data pipeline (20 GitHub Actions runners + 5 Kaggle CPU notebooks for backfill, plus a 10-day incremental sync with keepalive) that fetches, cleans, validates, and publishes Bitfinex spot/margin & funding history (`2021-01-01` -> live) in compact Vortex format to a public `CC-BY-NC-ND-4.0` Kaggle dataset (`aqwefijkl`).
+**Goal:** Build a public GitHub repository (`wip-bunker-42/bitfinex-vortex-lakehouse`) and automated distributed data pipeline (20 GitHub Actions runners + 5 Kaggle CPU notebooks for backfill, plus a daily incremental sync with keepalive) that fetches, cleans, validates, and publishes Bitfinex spot/margin & funding history (`2021-01-01` -> live) in compact Vortex format to a public `CC-BY-NC-ND-4.0` Kaggle dataset (`aqwefijkl`).
 
 **Architecture:** Modular Python package (`bfx_lakehouse`) separating Bitfinex rate-limited HTTP/pagination, live series start discovery, deterministic chunk scheduling with GitHub Release `checkpoints-v1` persistence, multi-signal exchange heartbeat outage detection, domain cleaners producing Arrow/Vortex compact yearly partitions, and a strict zero-loss pre-publish gate guarding Kaggle dataset versioning. Kaggle CPU workers execute short self-contained batches using pre-installed `requests`/`pyarrow` and return raw Parquet shards via `kaggle kernels output` to the GitHub orchestrator, while GitHub Actions workers upload chunks directly after every completed chunk and rotate IPs immediately on persistent 429 bans.
 
@@ -23,7 +23,7 @@
 - Pagination must enforce `start < end` before any HTTP call, never stop on `0 < len(rows) < limit`, advance forward cursors by `+1 ms` (except `limit=500` liquidation ties on `max_ts > min_ts`), reverse-page `/v2/funding/stats` via `end` (`limit=250`), and handle `None` keys safely (`price_acquired`).
 - Workers must never spin-sleep 5 minutes idle on persistent `429`: switch once to an independent endpoint bucket if healthy, else flush completed chunks and exit with `RotateIPSignal` so a fresh runner/notebook spins up with a fresh IP.
 - Never fill exchange outages, skipped `stats1`/`funding_stats` ticks, or incomplete chunk intervals as zero-trade minutes (`bar_status=2`, `NULL`).
-- 10-day incremental sync must verify & preserve all historical partitions before calling `kaggle datasets version -t -r skip` (never pass `-d`) and maintain repository commit activity under GitHub's 60-day schedule limit.
+- Daily incremental sync must verify & preserve all historical partitions before calling `kaggle datasets version -t -r skip` (never pass `-d`) and maintain repository commit activity under GitHub's 60-day schedule limit.
 
 ## Review Focus
 
@@ -31,7 +31,7 @@
 - Partial page (`0 < len(rows) < limit`) due to Bitfinex server filtering silently truncates history if used as termination signal -> pinned by `Task 2` (`tests/test_pagination.py::test_continues_past_partial_page_until_empty_or_end`).
 - Full 500-row `liquidations` page splitting same-millisecond events across pages and containing `price_acquired=None` -> pinned by `Task 2` (`tests/test_pagination.py::test_liquidations_same_ms_boundary_overlap_and_none_price`) & `Task 5` (`tests/test_cleaner.py::test_liquidations_full_lifecycle_dedup_with_none_price`).
 - Exchange outage (`exchange_alive == False`) or incomplete chunk interval falsely forward-filled as zero-volume trading minute -> pinned by `Task 4` (`tests/test_heartbeat.py::test_heartbeat_distinguishes_live_vs_outage`) & `Task 5` (`tests/test_cleaner.py::test_candle_outage_and_incomplete_chunk_stay_null_while_live_gap_ffills`).
-- 10-day incremental Kaggle publish missing an earlier year file or shrinking observed row counts -> pinned by `Task 6` (`tests/test_manifest_gate.py::test_gate_blocks_missing_or_shrunk_historical_partitions`).
+- Daily incremental Kaggle publish missing an earlier year file or shrinking observed row counts -> pinned by `Task 6` (`tests/test_manifest_gate.py::test_gate_blocks_missing_or_shrunk_historical_partitions`).
 
 ---
 
@@ -602,8 +602,8 @@ def test_kaggle_worker_bundle_has_internet_enabled_and_valid_python(tmp_path: Pa
 - [ ] **Step 1: Write `README.md`, `examples/quickstart_vortex.py`, initial `state/sync_state.json` & `state/manifest.json`, and all 4 workflows**
   - `backfill-orchestrator.yml`: `workflow_dispatch` (accepts `start_utc`, `end_utc`, `enable_kaggle: true`); generates `tasks_manifest.json` if needed, runs dynamic coordinator loop (`19` dispatched `backfill-worker.yml` jobs + the orchestrator runner's own worker thread = exact `20` GitHub concurrent jobs cap + `5` Kaggle CPU slots `bfx-vortex-worker-1..5` = `25` active IPs), auto-re-triggers itself smoothly before GitHub's 6h cap if backfill isn't finished yet, and triggers final `build-lakehouse` + Kaggle dataset publish + initial `state/` commit when 100% chunks are `COMPLETE`!
   - `backfill-worker.yml`: `workflow_dispatch` taking `(batch_chunks_json, release_tag)`; claims/runs chunks using `bfx-lakehouse run-worker`, uploads each chunk immediately on completion to `checkpoints-v1`, exits cleanly on completion or `RotateIPSignal`.
-  - `incremental-sync.yml`: `schedule: [{cron: "0 2 */2 * *"}]` + `workflow_dispatch`; frees unused runner disk space (`maximize-build-space` / rm dotnet+android+ghc), checks `now - last_successful_sync_utc >= 10 days` (unless `force=true`), runs `bfx-lakehouse incremental-sync` (parallelized across endpoints/runners if needed), verifies zero-loss gate, pushes new Kaggle dataset version (`CC-BY-NC-ND-4.0`), and commits updated `state/sync_state.json` & `state/manifest.json` back to `main` (preserving history & resetting 60-day schedule timer!).
-  - `keepalive.yml`: `schedule: [{cron: "0 0 1 * *"}]` + `workflow_dispatch`; safety fallback checking git commit age (`>= 45 days`) and pushing a lightweight `state/keepalive.txt` commit only if no sync commit ran recently.
+  - `incremental-sync.yml` runs daily at 02:00 UTC (`0 2 * * *`) and supports manual dispatch. It frees unused runner disk space and runs `bfx-lakehouse incremental-sync` for a new UTC collection date or when forced. The zero-loss gate checks the new Kaggle dataset version before the workflow commits `state/sync_state.json` and `state/manifest.json` to `main`.
+  - `keepalive.yml` runs daily at 00:00 UTC (`0 0 * * *`) and supports manual dispatch. It commits `state/keepalive.txt` after at least 45 days without a commit.
 
 - [ ] **Step 2: Run full local verification suite**
   Run: `pytest -v && ruff check src tests kaggle_worker examples`

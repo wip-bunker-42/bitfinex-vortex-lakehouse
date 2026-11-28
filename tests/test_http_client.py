@@ -79,3 +79,20 @@ def test_200_ok_containing_11010_timestamp_does_not_trigger_rate_limit() -> None
     assert client.get_json("candles", "/v2/candles/trade:1m:tBTCUSD/hist") == payload
     assert client.is_bucket_blocked("candles") is False
 
+
+def test_non_rate_limit_error_array_is_not_classified_as_ip_ban() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json=["error", 10020, "request parameters error"])
+
+    client = BitfinexClient(transport=httpx.MockTransport(handler), sleeper=lambda _: None)
+    with pytest.raises(httpx.HTTPStatusError):
+        client.get_json("candles", "/v2/candles/trade:1m:tBTCUSD/hist")
+    assert client.is_bucket_blocked("candles") is False
+
+    # True 11010 error array on 500/429 or 200 IS rate limit
+    def handler_rl(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=["error", 11010, "ratelimit: error"])
+
+    client2 = BitfinexClient(transport=httpx.MockTransport(handler_rl), sleeper=lambda _: None)
+    with pytest.raises(BucketRateLimitedError):
+        client2.get_json("candles", "/v2/candles/trade:1m:tBTCUSD/hist")

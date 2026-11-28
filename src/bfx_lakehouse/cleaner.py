@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from dataclasses import dataclass
 
 import pyarrow as pa
 
 from bfx_lakehouse.catalog import TARGET_PAIR_SYMBOLS, is_futures_symbol
 from bfx_lakehouse.heartbeat import MINUTE_MS, is_minute_covered
+from bfx_lakehouse.liquidation_pages import liquidation_event
 
 HOUR_MS = 3_600_000
 FIVE_MIN_MS = 300_000
@@ -31,7 +33,7 @@ def _align_minute(ts_ms: int) -> int:
 
 
 def _is_finite(val: object) -> bool:
-    return isinstance(val, int | float) and math.isfinite(float(val))
+    return not isinstance(val, bool) and isinstance(val, int | float) and math.isfinite(float(val))
 
 
 def clean_candles_1m(
@@ -45,16 +47,19 @@ def clean_candles_1m(
     """Clean Bitfinex [MTS, OPEN, CLOSE, HIGH, LOW, VOLUME] into canonical 1m OHLCV grid."""
     anomalies = {"ohlc_clamped": 0, "negative_volume": 0, "non_finite_skipped": 0}
     obs_map: dict[int, tuple[float, float, float, float, float]] = {}
+    bad_ts: set[int] = set()
 
     for row in raw_rows:
-        if len(row) < 6:
-            continue
-        ts = _align_minute(int(row[0]))
-        o_raw, c_raw, h_raw, l_raw, v_raw = row[1], row[2], row[3], row[4], row[5]
-        if not all(_is_finite(x) for x in (o_raw, c_raw, h_raw, l_raw, v_raw)):
+        if not isinstance(row, list) or not row or not _is_finite(row[0]):
             anomalies["non_finite_skipped"] += 1
             continue
-        o, c, h, lo, v = float(o_raw), float(c_raw), float(h_raw), float(l_raw), float(v_raw)
+        ts = _align_minute(int(row[0]))
+        if len(row) < 6 or not all(_is_finite(x) for x in row[1:6]):
+            anomalies["non_finite_skipped"] += 1
+            bad_ts.add(ts)
+            obs_map.pop(ts, None)
+            continue
+        o, c, h, lo, v = map(float, row[1:6])
         adj_h = max(h, o, c)
         adj_l = min(lo, o, c)
         if adj_h != h or adj_l != lo:
@@ -63,6 +68,7 @@ def clean_candles_1m(
         if v < 0:
             anomalies["negative_volume"] += 1
             v = 0.0
+        bad_ts.discard(ts)
         obs_map[ts] = (o, h, lo, c, v)
 
     schema = pa.schema(
@@ -85,6 +91,19 @@ def clean_candles_1m(
     if grid_end < grid_start:
         return CleanResult(pa.Table.from_pylist([], schema=schema), anomalies)
 
+    # A successful empty fetch and other feeds' activity alone do not confirm zero trades.
+    observed_times = sorted(obs_map)
+    confirmed_coverage: list[tuple[int, int]] = []
+    for start, end in sorted(coverage_intervals):
+        i = bisect_left(observed_times, start)
+        if i == len(observed_times) or observed_times[i] >= end:
+            continue
+        if confirmed_coverage and start <= confirmed_coverage[-1][1]:
+            prior_start, prior_end = confirmed_coverage[-1]
+            confirmed_coverage[-1] = (prior_start, max(prior_end, end))
+        else:
+            confirmed_coverage.append((start, end))
+
     ts_col: list[int] = []
     open_col: list[float | None] = []
     high_col: list[float | None] = []
@@ -97,7 +116,7 @@ def clean_candles_1m(
     prev_close: float | None = seed_prev_close
     for ts in range(grid_start, grid_end + 1, MINUTE_MS):
         ts_col.append(ts)
-        obs = obs_map.get(ts)
+        obs = None if ts in bad_ts else obs_map.get(ts)
         if obs is not None:
             o, h, lo, c, v = obs
             open_col.append(o)
@@ -109,9 +128,10 @@ def clean_candles_1m(
             filled_col.append(False)
             prev_close = c
         elif (
-            prev_close is not None
+            ts not in bad_ts
+            and prev_close is not None
             and ts in alive_set
-            and is_minute_covered(ts, coverage_intervals)
+            and is_minute_covered(ts, confirmed_coverage)
         ):
             open_col.append(prev_close)
             high_col.append(prev_close)
@@ -128,6 +148,8 @@ def clean_candles_1m(
             vol_col.append(None)
             status_col.append(STATUS_MISSING_SOURCE)
             filled_col.append(False)
+            # Never forward-fill pre-gap closes across missing-source / malformed gaps.
+            prev_close = None
 
     table = pa.table(
         {
@@ -482,31 +504,11 @@ def clean_liquidations(
     records: list[tuple] = []
 
     for raw in raw_rows:
-        row = raw[0] if raw and isinstance(raw[0], list) else raw
-        if len(row) < 12:
-            continue
-        symbol = str(row[4])
+        _, dedup_key = liquidation_event(raw)
+        symbol = dedup_key[2]
         if is_futures_symbol(symbol, futures_symbols):
             anomalies["futures_filtered"] += 1
             continue
-        pos_id = int(row[1])
-        ts_ms = int(row[2])
-        amount_signed = float(row[5])
-        base_price = float(row[6])
-        is_match = int(row[8]) if row[8] is not None else 0
-        is_market_sold = int(row[9]) if row[9] is not None else 0
-        price_acq = float(row[11]) if row[11] is not None else None
-
-        dedup_key = (
-            pos_id,
-            ts_ms,
-            symbol,
-            is_match,
-            is_market_sold,
-            amount_signed,
-            base_price,
-            price_acq,
-        )
         if dedup_key in seen:
             anomalies["duplicates_dropped"] += 1
             continue

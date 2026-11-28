@@ -21,16 +21,23 @@ permissions:
   contents: write
   actions: write
 
+concurrency:
+  group: lakehouse-publisher
+  queue: max
+
 jobs:
   orchestrate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
-      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Free unused runner disk space
         run: |
@@ -41,41 +48,33 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Configure Kaggle token file
-        run: |
-          mkdir -p ~/.kaggle
-          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
-          chmod 600 ~/.kaggle/access_token
-
       - name: Install package and Kaggle CLI
         run: |
           python -m pip install --upgrade pip
-          pip install -e . kaggle
+          pip install -e ".[kaggle]"
 
       - name: Ensure discovery and task manifest exist in checkpoints-v1
+        env:
+          START_UTC: ${{ inputs.start_utc }}
+          END_UTC: ${{ inputs.end_utc }}
         run: |
-          mkdir -p work
-          gh release download checkpoints-v1 -R "${{ github.repository }}" -p "discovery.json" -p "futures_symbols.json" -p "tasks_manifest.json" -D work --clobber || true
-          if [ ! -f work/tasks_manifest.json ]; then
-            if [ -n "${{ inputs.end_utc }}" ]; then
-              bfx-lakehouse discover --start-utc "${{ inputs.start_utc }}" --end-utc "${{ inputs.end_utc }}" --out-dir work
-              bfx-lakehouse plan-backfill --discovery work/discovery.json --end-utc "${{ inputs.end_utc }}" --out work/tasks_manifest.json
-            else
-              bfx-lakehouse discover --start-utc "${{ inputs.start_utc }}" --out-dir work
-              bfx-lakehouse plan-backfill --discovery work/discovery.json --out work/tasks_manifest.json
-            fi
-            gh release create checkpoints-v1 -R "${{ github.repository }}" --prerelease --notes "Backfill checkpoints" || true
-            gh release upload checkpoints-v1 -R "${{ github.repository }}" --clobber work/discovery.json work/futures_symbols.json work/tasks_manifest.json
-          fi
+          bfx-lakehouse prepare-backfill \
+            --repo "$GITHUB_REPOSITORY" \
+            --work-dir work \
+            --start-utc "$START_UTC" \
+            --end-utc "$END_UTC"
 
       - name: Run 25-worker distributed orchestrator
+        env:
+          ENABLE_KAGGLE: ${{ inputs.enable_kaggle }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
           KAGGLE_FLAG=""
-          if [ "${{ inputs.enable_kaggle }}" = "true" ]; then
+          if [ "$ENABLE_KAGGLE" = "true" ]; then
             KAGGLE_FLAG="--enable-kaggle"
           fi
           bfx-lakehouse orchestrate-backfill \
-            --repo "${{ github.repository }}" \
+            --repo "$GITHUB_REPOSITORY" \
             --manifest work/tasks_manifest.json \
             --work-dir work \
             --max-gh-workers 19 \
@@ -84,28 +83,32 @@ jobs:
             $KAGGLE_FLAG
 
       - name: Re-trigger orchestrator or assemble and publish Kaggle dataset
+        env:
+          START_UTC: ${{ inputs.start_utc }}
+          END_UTC: ${{ inputs.end_utc }}
+          ENABLE_KAGGLE: ${{ inputs.enable_kaggle }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
           COMPLETE=$(python -c "import json; print('true' if json.load(open('work/backfill_status.json'))['complete'] else 'false')")
           if [ "$COMPLETE" != "true" ]; then
             echo "Backfill incomplete within run budget; re-dispatching orchestrator..."
-            gh workflow run backfill-orchestrator.yml -R "${{ github.repository }}" \
-              -f start_utc="${{ inputs.start_utc }}" \
-              -f end_utc="${{ inputs.end_utc }}" \
-              -f enable_kaggle="${{ inputs.enable_kaggle }}"
+            gh workflow run backfill-orchestrator.yml -R "$GITHUB_REPOSITORY" \
+              -f start_utc="$START_UTC" \
+              -f end_utc="$END_UTC" \
+              -f enable_kaggle="$ENABLE_KAGGLE"
             exit 0
           fi
 
-          END_MS=$(python -c "import json; print(int(json.load(open('work/tasks_manifest.json'))['end_ms']) - 60000)")
           bfx-lakehouse build-lakehouse \
             --raw-dir work/raw_all \
-            --download-repo "${{ github.repository }}" \
+            --download-repo "$GITHUB_REPOSITORY" \
             --tasks-manifest work/tasks_manifest.json \
             --discovery-json work/discovery.json \
             --futures-json work/futures_symbols.json \
             --out-dir staging \
-            --end-utc "$END_MS" \
             --version-label "initial-backfill" \
             --publish-kaggle \
+            --publish-journal-repo "$GITHUB_REPOSITORY" \
             --state-dir state
 
           git config user.name "github-actions[bot]"
@@ -113,6 +116,10 @@ jobs:
           git add state/manifest.json state/sync_state.json
           if ! git diff --cached --quiet; then
             git commit -m "chore: record initial backfill manifest and sync watermark"
-            git pull --rebase origin main
-            git push
+            for attempt in 1 2 3; do
+              echo "Pushing verified state (attempt $attempt of 3)"
+              if git push origin main; then exit 0; fi
+              git pull --rebase origin main
+            done
+            exit 1
           fi

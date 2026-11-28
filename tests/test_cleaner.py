@@ -114,3 +114,23 @@ def test_liquidations_full_lifecycle_dedup_with_none_price() -> None:
     assert d["side"] == ["short", "long", "long"]
     assert d["abs_amount"] == [200.0, 1.5, 1.5]
     assert d["price_acquired"] == [0.42, None, 29500.0]
+
+
+def test_malformed_candle_marks_missing_source_and_outage_resets_prev_close() -> None:
+    t0 = 1609459200000
+    m = 60_000
+    raw = [
+        [t0, 100.0, 101.0, 102.0, 99.0, 1.0],
+        # Malformed print at t0 + m (null close): MUST stay missing_source (2), NEVER 1!
+        [t0 + m, 100.0, None, 102.0, 99.0, 5.0],
+        # t0 + 2m: gap after missing_source MUST NOT forward-fill across broken minute!
+        [t0 + 3 * m, 105.0, 106.0, 107.0, 104.0, 2.0],
+    ]
+    alive_set = {t0, t0 + m, t0 + 2 * m, t0 + 3 * m}
+    coverage = [(t0, t0 + 4 * m)]
+    res = clean_candles_1m(raw, t0, t0 + 3 * m, alive_set, coverage)
+    d = res.table.to_pydict()
+    assert res.anomalies["non_finite_skipped"] == 1
+    assert d["bar_status"] == [0, 2, 2, 0]
+    assert d["is_filled"] == [False, False, False, False]
+    assert d["volume"] == [1.0, None, None, 2.0]

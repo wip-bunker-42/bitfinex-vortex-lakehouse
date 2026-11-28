@@ -23,7 +23,7 @@ def test_dataset_metadata_has_cc_by_nc_nd_and_zip_dir_mode_no_delete(
     publish_dataset_version(tmp_path, message="init", create_if_missing=True)
     publish_dataset_version(tmp_path, message="sync 2026-11-27", create_if_missing=False)
     create_cmd, ver_cmd = recorded_cmds[0], recorded_cmds[1]
-    assert "create" in create_cmd and "-u" in create_cmd
+    assert "create" in create_cmd and "--public" in create_cmd
     assert "-r" in create_cmd and "zip" in create_cmd
     assert "version" in ver_cmd and "-t" in ver_cmd and "-r" in ver_cmd and "zip" in ver_cmd
     assert "-d" not in ver_cmd and "--delete-old-versions" not in ver_cmd
@@ -48,6 +48,7 @@ def test_kaggle_worker_bundle_has_internet_enabled_and_valid_python(tmp_path: Pa
     assert kmeta["enable_internet"] is True
     assert kmeta["enable_gpu"] is False
     assert kmeta["id"] == "aqwefijkl/bfx-vortex-worker-1"
+    assert kmeta["id"].split("/")[1] == kmeta["title"].lower().replace(" ", "-")
     script_src = (bundle / "worker.py").read_text(encoding="utf-8")
     compile(script_src, "worker.py", "exec")
     assert "GITHUB" not in script_src and "GH_TOKEN" not in script_src
@@ -123,10 +124,200 @@ def test_kaggle_worker_respects_soft_time_limit_and_writes_summary_in_finally(
 
     # Also verify finally: writes worker_summary.json with outcome="error" on crash
     monkeypatch.setattr(mod, "MAX_RUNTIME_SECONDS", 1500.0)
-    monkeypatch.setattr(mod, "_fetch_chunk", lambda *_: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(
+        mod, "_fetch_chunk", lambda *_, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
     with pytest.raises(RuntimeError, match="boom"):
         mod.main()
     err_summary = json.loads((tmp_path / "worker_summary.json").read_text(encoding="utf-8"))
     assert err_summary["outcome"] == "error"
 
 
+def test_default_dataset_title_and_metadata_validation(tmp_path: Path) -> None:
+    import pytest
+
+    from bfx_lakehouse.kaggle_ops import (
+        DEFAULT_DATASET_SLUG,
+        DEFAULT_DATASET_TITLE,
+        load_worker_template,
+    )
+
+    assert 6 <= len(DEFAULT_DATASET_TITLE) <= 50
+    assert 6 <= len(DEFAULT_DATASET_SLUG) <= 50
+    with pytest.raises(ValueError, match="50"):
+        write_dataset_metadata(tmp_path, title="x" * 51)
+    with pytest.raises(ValueError, match="50"):
+        write_dataset_metadata(tmp_path, slug="s" * 51)
+    src = load_worker_template()
+    assert "__CHUNKS_JSON__" in src
+
+
+def test_wait_for_dataset_ready_versioned_kernel_output_and_manifest_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pytest
+
+    from bfx_lakehouse.kaggle_ops import (
+        download_kernel_output,
+        get_dataset_status_info,
+        push_kernel_versioned,
+        verify_remote_dataset_manifest,
+        wait_for_dataset_ready,
+    )
+
+    # 1. Parse version returned by push_kernel
+    monkeypatch.setattr(
+        "bfx_lakehouse.kaggle_ops._run_cmd",
+        lambda _cmd: "Kernel version 14 successfully pushed.  Please check progress at https://...",
+    )
+    assert push_kernel_versioned(tmp_path) == 14
+
+    # 2. Versioned kernel output targets owner/slug/version
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str]) -> str:
+        seen_cmds.append(cmd)
+        return ""
+
+    monkeypatch.setattr("bfx_lakehouse.kaggle_ops._run_cmd", fake_run)
+    download_kernel_output("aqwefijkl/bfx-vortex-worker-1", tmp_path / "kout", version=14)
+    assert "aqwefijkl/bfx-vortex-worker-1/14" in seen_cmds[-1]
+
+    # 3. Poll dataset status JSON until pending -> ready & version >= expected
+    statuses = iter(
+        [
+            json.dumps({"status": "pending", "current_version_number": 2}),
+            json.dumps({"status": "ready", "current_version_number": 3}),
+        ]
+    )
+    monkeypatch.setattr("bfx_lakehouse.kaggle_ops._run_cmd", lambda _c: next(statuses))
+    info = wait_for_dataset_ready(
+        "aqwefijkl/bitfinex-spot-margin-funding-vortex",
+        expected_min_version=3,
+        sleeper=lambda _: None,
+    )
+    assert info["status"] == "ready" and info["current_version_number"] == 3
+
+    monkeypatch.setattr(
+        "bfx_lakehouse.kaggle_ops._run_cmd",
+        lambda _c: json.dumps({"status": "error", "current_version_number": 2}),
+    )
+    with pytest.raises(RuntimeError, match="error"):
+        wait_for_dataset_ready(
+            "aqwefijkl/bitfinex-spot-margin-funding-vortex", sleeper=lambda _: None
+        )
+
+    assert get_dataset_status_info.__name__ == "get_dataset_status_info"
+
+    # 4. Remote manifest verification detects stale/mismatched Kaggle file
+    def fake_dl(ref: str, filename: str, dest_dir: Path) -> Path:
+        p = dest_dir / filename
+        p.write_text(json.dumps({"version_label": "old", "files": {}}), encoding="utf-8")
+        return p
+
+    monkeypatch.setattr("bfx_lakehouse.kaggle_ops.download_dataset_file", fake_dl)
+    with pytest.raises(RuntimeError, match="Remote manifest mismatch"):
+        verify_remote_dataset_manifest(
+            "aqwefijkl/bitfinex-spot-margin-funding-vortex",
+            expected_manifest={
+                "version_label": "sync-2026-11-28", "target_end_ms": 100, "files": {},
+            },
+            tmp_dir=tmp_path,
+        )
+
+
+def test_kaggle_worker_rejects_client_errors_and_non_list_json_and_tracks_overflow_ts(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+
+    import pytest
+
+    chunks = [
+        ChunkSpec(
+            "c_liq", "liquidations:global", "liquidations", "liquidations", "global", "", 0, 9000, 0
+        )
+    ]
+    bundle = build_kaggle_kernel_bundle(slot_index=4, chunks=chunks, out_dir=tmp_path)
+    spec = importlib.util.spec_from_file_location("kworker_batchb", bundle / "worker.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    # HTTP 400 ["error", 10020, ...] must raise client RuntimeError, NOT BucketBlocked!
+    sess = mod.PacedSession()
+    sess._http_get = lambda _u: (400, json.dumps(["error", 10020, "request parameters error"]))
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        sess.get_json("candles", "/v2/candles/trade:1m:tBTCUSD/hist")
+    assert "candles" not in sess.blocked_groups
+
+    # HTTP 200 "{}" must NOT be treated as empty page []!
+    sess2 = mod.PacedSession()
+    sess2._http_get = lambda _u: (200, "{}")
+    with pytest.raises(ValueError, match="Expected list"):
+        mod._fetch_chunk(sess2, chunks[0].to_dict())
+
+    # Saturated millisecond overflow timestamps must be tracked in chunk result & meta.json
+    pages = iter(
+        [
+            [
+                [["pos", 1, 5000, None, "tBTCUSD", 1.0, 30000.0, None, 0, 0, None, None]],
+                [["pos", 2, 5000, None, "tBTCUSD", 2.0, 30000.0, None, 1, 1, None, None]],
+            ]
+            + [
+                [["pos", i, 5000, None, "tBTCUSD", 1.0, 30000.0, None, 0, 0, None, None]]
+                for i in range(3, 501)
+            ],
+            [],
+        ]
+    )
+    sess3 = mod.PacedSession()
+    sess3.get_json = lambda *_a, **_kw: next(pages)
+    rows, overflow_ts = mod._fetch_chunk(sess3, chunks[0].to_dict())
+    assert len(rows) == 500 and overflow_ts == [5000]
+    mod._write_chunk(chunks[0].to_dict(), rows, overflow_ts, tmp_path)
+    meta = json.loads((tmp_path / "c_liq.meta.json").read_text(encoding="utf-8"))
+    assert meta["ms_overflow_warnings"] == 1
+    assert meta["overflow_timestamps_ms"] == [5000]
+
+
+def test_kaggle_worker_persists_partial_pages_on_mid_chunk_rate_limit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import importlib.util
+
+    chunks = [
+        ChunkSpec(
+            "c_part", "ohlcv:tBTCUSD", "candles", "candles", "tBTCUSD", "", 1000, 100000, 3
+        )
+    ]
+    bundle = build_kaggle_kernel_bundle(slot_index=5, chunks=chunks, out_dir=tmp_path)
+    spec = importlib.util.spec_from_file_location("kworker_partial", bundle / "worker.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    monkeypatch.chdir(tmp_path)
+    calls = 0
+
+    def fake_http_get(url: str) -> tuple[int, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return 200, json.dumps([[1000, 1.0, 2.0, 3.0, 0.5, 4.0]])
+        return 429, json.dumps(["error", 11010, "ratelimit: error"])
+
+    orig_init = mod.PacedSession.__init__
+
+    def patched_init(self):
+        orig_init(self)
+        self._http_get = fake_http_get
+
+    monkeypatch.setattr(mod.PacedSession, "__init__", patched_init)
+    mod.main()
+    # Must NOT discard page 1 when page 2 gets 429; must write .part.meta.json + .part.parquet!
+    assert (tmp_path / "c_part.part.meta.json").exists()
+    pmeta = json.loads((tmp_path / "c_part.part.meta.json").read_text(encoding="utf-8"))
+    assert pmeta["status"] == "PARTIAL"
+    assert pmeta["cursor_ms"] == 1001
+    assert pmeta["row_count"] == 1
