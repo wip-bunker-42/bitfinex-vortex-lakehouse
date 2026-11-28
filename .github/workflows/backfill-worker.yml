@@ -13,6 +13,9 @@ on:
       checkpoint_slot:
         description: "Numeric Kaggle checkpoint writer slot"
         required: true
+      checkpoint_plan_version:
+        description: "Exact version of the frozen Kaggle plan"
+        required: true
       resume_kaggle_partials:
         description: "Assigned chunks with partial notebook output"
         required: false
@@ -50,6 +53,7 @@ jobs:
           CHECKPOINT_DATASET: ${{ inputs.checkpoint_dataset }}
           EXPECTED_DATASET: ${{ vars.BFX_CHECKPOINT_DATASET || 'aqwefijkl/bitfinex-vortex-checkpoints-v2' }}
           CHECKPOINT_SLOT: ${{ inputs.checkpoint_slot }}
+          CHECKPOINT_PLAN_VERSION: ${{ inputs.checkpoint_plan_version }}
           RESUME_PARTIALS: ${{ inputs.resume_kaggle_partials }}
           CHUNK_IDS: ${{ inputs.chunk_ids }}
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
@@ -69,6 +73,7 @@ jobs:
             --chunk-ids "$CHUNK_IDS" \
             --checkpoint-dataset "$CHECKPOINT_DATASET" \
             --checkpoint-slot "$CHECKPOINT_SLOT" \
+            --checkpoint-plan-version "$CHECKPOINT_PLAN_VERSION" \
             --resume-kaggle-partials "$RESUME_PARTIALS" \
             --max-minutes 25
           cat work/out/worker_result.json

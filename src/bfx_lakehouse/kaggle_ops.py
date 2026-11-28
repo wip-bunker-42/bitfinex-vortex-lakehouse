@@ -6,9 +6,11 @@ import hashlib
 import importlib.resources
 import inspect
 import json
+import random
 import re
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from collections.abc import Callable
@@ -32,6 +34,14 @@ class DatasetNotFound(FileNotFoundError):
 
 class DatasetStatusForbidden(PermissionError):
     """Kaggle returned HTTP 403 for a dataset-status lookup."""
+
+
+class KaggleCommandError(subprocess.CalledProcessError):
+    def __str__(self) -> str:
+        diagnostic = str(self.stderr or self.stdout or "").strip()
+        diagnostic = re.sub(r"\bKGAT_[A-Za-z0-9_-]+", "[redacted]", diagnostic)
+        diagnostic = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?[redacted]", diagnostic)
+        return f"{super().__str__()} {diagnostic[:600]}".strip()
 
 
 def _authenticated_kaggle_api():
@@ -92,8 +102,39 @@ def validate_kaggle_metadata(
 
 
 def _run_cmd(cmd: list[str]) -> str:
-    proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
-    return proc.stdout
+    read_only = tuple(cmd[1:3]) in {
+        ("datasets", "status"), ("datasets", "download"),
+        ("kernels", "status"), ("kernels", "output"),
+    }
+    for attempt in range(4):
+        try:
+            proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            return proc.stdout
+        except subprocess.CalledProcessError as exc:
+            status = _command_http_status(exc)
+            diagnostic = f"{exc.stderr or ''}\n{exc.stdout or ''}".lower()
+            throttled = status == 429 or bool(re.search(
+                r"too many requests|rate limit exceeded|rate limit reached", diagnostic,
+            ))
+            retryable = throttled or status in {408, 500, 502, 503, 504} or (
+                status is None and any(message in diagnostic for message in (
+                    "connection reset", "connection aborted", "read timed out",
+                    "temporary failure", "remote end closed", "connection timed out",
+                ))
+            )
+            if not read_only or not retryable or attempt == 3:
+                raise KaggleCommandError(exc.returncode, cmd, exc.stdout, exc.stderr) from None
+            supplied = re.search(r"retry[- ]after\s*[:=]?\s*(\d+)", diagnostic)
+            wait = max(30 if throttled else 4, int(supplied.group(1)) if supplied else 0)
+            delay = max(wait, (30 if throttled else 4) * 2**attempt)
+            delay += random.uniform(0, 3)
+            print(
+                f"[warn] Kaggle {cmd[1]} {cmd[2]} temporary failure "
+                f"({status or 'transport'}). Retrying in {delay:.0f}s.",
+                file=sys.stderr, flush=True,
+            )
+            time.sleep(delay)
+    raise AssertionError("Kaggle command retry loop exhausted")
 
 
 def write_dataset_metadata(

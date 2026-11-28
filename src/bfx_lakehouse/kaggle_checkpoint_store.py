@@ -5,8 +5,12 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import random
 import re
 import shutil
+import subprocess
+import sys
+import time
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -15,6 +19,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 from bfx_lakehouse.checkpoint import sha256_file
 from bfx_lakehouse.kaggle_ops import (
+    _command_http_status,
     download_dataset_file,
     publish_dataset_version,
     validate_kaggle_metadata,
@@ -116,9 +121,30 @@ class KaggleCheckpointStore:
                 with ZipFile(staging / BATCH_NAME, "w", compression=ZIP_STORED) as archive:
                     for name in changes:
                         archive.write(files[name], name)
-                publish_dataset_version(
-                    staging, f"Checkpoint batch {version}", create_if_missing=self.version == 0
-                )
+                for attempt in range(3):
+                    try:
+                        publish_dataset_version(
+                            staging, f"Checkpoint batch {version}", create_if_missing=version == 1
+                        )
+                        break
+                    except subprocess.CalledProcessError as exc:
+                        if _command_http_status(exc) != 429 or attempt == 2:
+                            raise
+                        delay = 30 * 2**attempt + random.uniform(0, 3)
+                        print(
+                            f"[warn] Kaggle limited checkpoint uploads. Retrying in {delay:.0f}s.",
+                            file=sys.stderr, flush=True,
+                        )
+                        time.sleep(delay)
+                        self.refresh()
+                        if self.version >= version:
+                            if self.version == version and (self.files, self.receipts) == (
+                                updated, receipts,
+                            ):
+                                return version
+                            raise RuntimeError(
+                                f"Concurrent checkpoint write detected for {self.ref}"
+                            ) from exc
             ready = wait_for_dataset_ready(self.ref, expected_min_version=version)
             if int(ready["current_version_number"]) != version or (
                 self._read_index(version) != (updated, receipts)
@@ -131,14 +157,21 @@ class KaggleCheckpointStore:
 
     def restore(
         self, dest: Path, pattern: str = "*", *, names: set[str] | None = None,
+        pinned_version: int | None = None,
     ) -> set[str]:
         with self._lock:
-            self.refresh()
-            selected = set(self.files) if names is None else self.files.keys() & names
+            if pinned_version is None:
+                self.refresh()
+                files = self.files
+            else:
+                if pinned_version < 1:
+                    raise ValueError("A pinned Kaggle checkpoint version must be positive")
+                files, _ = self._read_index(pinned_version)
+            selected = set(files) if names is None else files.keys() & names
             selected = {name for name in selected if fnmatch.fnmatchcase(name, pattern)}
             versions: dict[int, list[tuple[str, str]]] = defaultdict(list)
             for name in sorted(selected):
-                version, digest = self.files[name]
+                version, digest = files[name]
                 target = dest.joinpath(*PurePosixPath(name).parts)
                 if not target.is_file() or sha256_file(target) != digest:
                     versions[version].append((name, digest))

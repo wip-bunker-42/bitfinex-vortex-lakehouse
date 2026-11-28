@@ -321,3 +321,45 @@ def test_kaggle_worker_persists_partial_pages_on_mid_chunk_rate_limit(
     assert pmeta["status"] == "PARTIAL"
     assert pmeta["cursor_ms"] == 1001
     assert pmeta["row_count"] == 1
+def test_kaggle_status_retries_transient_host_errors(monkeypatch):
+    import subprocess
+
+    from bfx_lakehouse import kaggle_ops
+
+    calls = []
+    sleeps = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if len(calls) < 3:
+            error = "429 Client Error: Too Many Requests" if len(calls) == 1 else "Connection reset"
+            raise subprocess.CalledProcessError(1, cmd, stderr=error)
+        return subprocess.CompletedProcess(
+            cmd, 0, '{"status":"ready","current_version_number":2}', "",
+        )
+
+    monkeypatch.setattr(kaggle_ops.subprocess, "run", run)
+    monkeypatch.setattr(kaggle_ops.time, "sleep", sleeps.append)
+    assert kaggle_ops.get_dataset_status_info("owner/checkpoint") == {
+        "status": "ready", "current_version_number": 2,
+    }
+    assert len(calls) == 3 and len(sleeps) == 2 and sleeps[0] >= 30
+
+
+def test_kaggle_write_failure_reports_the_provider_error_without_retry(monkeypatch):
+    import subprocess
+
+    import pytest
+
+    from bfx_lakehouse import kaggle_ops
+
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd, stderr="503 Server Error: unavailable")
+
+    monkeypatch.setattr(kaggle_ops.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError, match="503 Server Error"):
+        kaggle_ops._run_cmd(["kaggle", "datasets", "version", "-p", "staging"])
+    assert len(calls) == 1

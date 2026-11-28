@@ -57,6 +57,11 @@ def test_checkpoint_batches_are_private_incremental_and_restorable(tmp_path, fak
 
     reader = module.KaggleCheckpointStore(ref)
     out = tmp_path / "restored"
+    assert reader.restore(
+        tmp_path / "pinned", "*.json", pinned_version=1,
+    ) == {second.name}
+    assert (tmp_path / "pinned" / second.name).read_bytes() == b"old"
+    downloads.clear()
     assert reader.restore(out, "*.json") == {second.name}
     assert (out / second.name).read_bytes() == b"new"
     assert (1, module.BATCH_NAME) not in downloads
@@ -90,6 +95,32 @@ def test_checkpoint_batches_reject_paths_outside_store(tmp_path, fake_kaggle):
     with pytest.raises(ValueError, match="Unsafe checkpoint path"):
         module.KaggleCheckpointStore("owner/checkpoints-job").put({"../outside": source})
     assert not datasets
+
+
+def test_checkpoint_upload_retries_an_explicit_throttle(tmp_path, fake_kaggle, monkeypatch):
+    import subprocess
+
+    module, datasets, _ = fake_kaggle
+    publish = module.publish_dataset_version
+    hits = []
+    waits = []
+
+    def throttled_once(*args, **kwargs):
+        hits.append(True)
+        if len(hits) == 1:
+            raise subprocess.CalledProcessError(
+                1, ["kaggle"], stderr="429 Client Error: Too Many Requests",
+            )
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(module, "publish_dataset_version", throttled_once)
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    store = module.KaggleCheckpointStore("owner/checkpoints-job")
+    path = tmp_path / "c1.parquet"
+    path.write_bytes(b"checkpoint")
+    assert store.put({path.name: path}) == 1
+    assert len(hits) == 2 and len(waits) == 1 and waits[0] >= 30
+    assert len(datasets[store.ref]) == 1
 
 
 def test_backfill_resumes_and_assembles_from_kaggle(tmp_path, fake_kaggle, monkeypatch):

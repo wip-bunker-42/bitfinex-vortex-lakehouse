@@ -538,7 +538,10 @@ def cmd_run_worker(args: argparse.Namespace) -> None:
         if args.release_repo or not args.checkpoint_slot or not args.chunk_ids:
             raise ValueError("Kaggle workers require a checkpoint slot and assigned chunks")
         plan = KaggleCheckpointStore(dataset)
-        restored = plan.restore(manifest_path.parent, names={manifest_path.name})
+        restored = plan.restore(
+            manifest_path.parent, names={manifest_path.name},
+            pinned_version=getattr(args, "checkpoint_plan_version", None),
+        )
         if manifest_path.name not in restored:
             raise RuntimeError("Tasks manifest is missing from Kaggle")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -668,6 +671,7 @@ def _reconcile_github_leases(
 def _dispatch_gh_worker(
     repo: str, chunk_ids: list[str], release_tag: str, lease_id: str,
     *, checkpoint_dataset: str | None = None, checkpoint_slot: int | None = None,
+    checkpoint_plan_version: int | None = None,
     resume_kaggle_partials: set[str] | None = None,
 ) -> int | None:
     payload = {
@@ -680,6 +684,7 @@ def _dispatch_gh_worker(
         del payload["inputs"]["release_tag"]
         payload["inputs"].update(
             checkpoint_dataset=checkpoint_dataset, checkpoint_slot=str(checkpoint_slot),
+            checkpoint_plan_version=str(checkpoint_plan_version),
             resume_kaggle_partials=",".join(sorted(resume_kaggle_partials or set())),
         )
     proc = subprocess.run(
@@ -864,7 +869,14 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
     dataset = getattr(args, "checkpoint_dataset", None)
     kaggle_backfill = KaggleBackfillCheckpoints(dataset, args.max_gh_workers) if dataset else None
     control = kaggle_backfill.control if kaggle_backfill else None
+    plan_version = None
     if kaggle_backfill:
+        plan = KaggleCheckpointStore(dataset)
+        plan.refresh()
+        manifest_entry = plan.files.get(manifest_path.name)
+        if manifest_entry is None or manifest_entry[1] != sha256_file(manifest_path):
+            raise ValueError("The local tasks manifest differs from the frozen Kaggle plan")
+        plan_version = plan.version
         assets = kaggle_backfill.poll()
         completed_ids = kaggle_backfill.verified_completed(chunks)
     else:
@@ -1145,6 +1157,8 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                 )
                 waiting = sum(entry.get("run_id") is None for entry in github_active.values())
                 needed_gh = max(0, args.max_gh_workers - len(live_ids) - waiting)
+                if kaggle_backfill:
+                    needed_gh = min(needed_gh, 4)
                 assignments = []
                 occupied = {entry.get("slot") for entry in github_active.values()}
                 available = [
@@ -1170,6 +1184,7 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         run_id = _dispatch_gh_worker(
                             args.repo, b_ids, args.release_tag, lease_id,
                             checkpoint_dataset=dataset, checkpoint_slot=slot,
+                            checkpoint_plan_version=plan_version,
                             resume_kaggle_partials=set(b_ids) & resumed_by_github,
                         )
                     except Exception as exc:  # noqa: BLE001
@@ -1177,7 +1192,7 @@ def cmd_orchestrate_backfill(args: argparse.Namespace) -> None:
                         break
                     if run_id is not None:
                         github_active[lease_id]["run_id"] = run_id
-                if assignments:
+                if assignments and control is None:
                     _persist_github()
 
         time.sleep(poll_sleep)
@@ -2088,6 +2103,7 @@ def build_parser() -> argparse.ArgumentParser:
     rw.add_argument("--release-tag", default="checkpoints-v1")
     rw.add_argument("--checkpoint-dataset", default=None)
     rw.add_argument("--checkpoint-slot", type=int)
+    rw.add_argument("--checkpoint-plan-version", type=int)
     rw.add_argument("--resume-kaggle-partials", default=None)
     rw.add_argument("--max-minutes", type=float, default=25.0)
     rw.set_defaults(func=cmd_run_worker)
