@@ -13,23 +13,67 @@ def test_exact_version_verification_checks_archive_members_and_bytes(tmp_path, m
     def download(ref: str, filename: str, directory: Path) -> Path:
         assert ref == "owner/data/8"
         path = directory / filename
-        if filename == "manifest.json":
-            path.write_text(json.dumps(manifest), encoding="utf-8")
-        else:
-            assert filename == "data.zip"
-            with ZipFile(path, "w") as archive:
-                archive.writestr("bars/2020.vortex", payload)
+        assert filename == "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
         return path
+
+    def download_archive(ref: str, target: Path, *, filename=None) -> Path:
+        assert ref == "owner/data/8" and filename is None
+        with ZipFile(target, "w") as archive:
+            archive.writestr("data/bars/2020.vortex", payload)
+        return target
 
     payload = b"correct bytes"
     manifest = {"files": {"data/bars/2020.vortex": {
         "sha256": hashlib.sha256(payload).hexdigest(),
     }}}
     monkeypatch.setattr(kaggle_ops, "download_dataset_file", download)
+    monkeypatch.setattr(
+        kaggle_ops, "_download_public_dataset", download_archive, raising=False,
+    )
     assert kaggle_ops.verify_remote_dataset_manifest("owner/data/8", manifest, tmp_path) == manifest
     payload = b"wrong bytes"
     with pytest.raises(RuntimeError, match="SHA256"):
         kaggle_ops.verify_remote_dataset_manifest("owner/data/8", manifest, tmp_path)
+
+
+def test_public_kaggle_download_is_anonymous_and_retries_post_publish_404(
+    tmp_path, monkeypatch,
+):
+    import httpx
+
+    calls = []
+    delays = []
+    client_type = httpx.Client
+
+    def handle(request):
+        assert "authorization" not in request.headers
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(404)
+        if len(calls) == 2:
+            return httpx.Response(302, headers={"Location": "https://files.example/manifest.json"})
+        return httpx.Response(200, content=b'{"files":{}}')
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is True
+        return client_type(transport=httpx.MockTransport(handle), **kwargs)
+
+    def unexpected_cli(*_args, **_kwargs):
+        pytest.fail("Public download used the authenticated CLI")
+
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "unused-test-token")
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(kaggle_ops.time, "sleep", delays.append)
+    monkeypatch.setattr(kaggle_ops, "_run_cmd", unexpected_cli)
+    assert kaggle_ops.read_remote_dataset_manifest("owner/data/8", tmp_path) == {"files": {}}
+    assert len(calls) == 3 and len(delays) == 1
+    assert calls[0].url.host == "api.kaggle.com"
+    assert json.loads(calls[0].content) == {
+        "ownerSlug": "owner", "datasetSlug": "data", "datasetVersionNumber": 8,
+        "fileName": "manifest.json",
+    }
 
 
 def test_ambiguous_upload_is_reconciled_before_any_new_submission(tmp_path, monkeypatch):

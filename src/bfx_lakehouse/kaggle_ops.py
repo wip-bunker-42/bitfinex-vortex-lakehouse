@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.resources
 import inspect
 import json
@@ -20,6 +19,8 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+import httpx
+
 from bfx_lakehouse import liquidation_pages
 from bfx_lakehouse.checkpoint import sha256_file
 from bfx_lakehouse.chunks import ChunkSpec
@@ -27,6 +28,7 @@ from bfx_lakehouse.chunks import ChunkSpec
 DEFAULT_DATASET_OWNER = "aqwefijkl"
 DEFAULT_DATASET_SLUG = "bitfinex-spot-margin-funding-vortex"
 DEFAULT_DATASET_TITLE = "Bitfinex Spot, Margin & Funding Vortex (2021+)"
+KAGGLE_DOWNLOAD_ENDPOINT = "https://api.kaggle.com/v1/datasets.DatasetApiService/DownloadDataset"
 WORKER_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "kaggle_worker" / "worker_template.py"
 
 
@@ -132,6 +134,7 @@ def _run_cmd(cmd: list[str]) -> str:
 
 def _run_kaggle_operation(
     cmd: list[str], operation: Callable[[], str], *, read_only: bool,
+    retry_not_found: bool = False,
 ) -> str:
     for attempt in range(4):
         try:
@@ -142,7 +145,10 @@ def _run_kaggle_operation(
             throttled = status == 429 or bool(re.search(
                 r"too many requests|rate limit exceeded|rate limit reached", diagnostic,
             ))
-            retryable = throttled or status in {408, 500, 502, 503, 504} or (
+            retryable = (
+                throttled or status in {408, 500, 502, 503, 504}
+                or (retry_not_found and status == 404)
+            ) or (
                 status is None and any(message in diagnostic for message in (
                     "connection reset", "connection aborted", "read timed out",
                     "temporary failure", "remote end closed", "connection timed out",
@@ -151,8 +157,9 @@ def _run_kaggle_operation(
             if not read_only or not retryable or attempt == 3:
                 raise KaggleCommandError(exc.returncode, cmd, exc.stdout, exc.stderr) from None
             supplied = re.search(r"retry[- ]after\s*[:=]?\s*(\d+)", diagnostic)
-            wait = max(30 if throttled else 4, int(supplied.group(1)) if supplied else 0)
-            delay = max(wait, (30 if throttled else 4) * 2**attempt)
+            backoff = 30 if throttled else (10 if status == 404 else 4)
+            wait = int(supplied.group(1)) if supplied else 0
+            delay = max(wait, backoff * 2**attempt)
             delay += random.uniform(0, 3)
             print(
                 f"[warn] Kaggle {cmd[1]} {cmd[2]} temporary failure "
@@ -254,15 +261,66 @@ def wait_for_dataset_ready(
 
 
 def download_dataset_file(dataset_ref: str, filename: str, dest_dir: Path) -> Path:
-    """Download a single metadata/manifest file from a Kaggle dataset."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    _run_cmd(
-        [
-            "kaggle", "datasets", "download", dataset_ref, "-f", filename,
-            "-p", str(dest_dir), "-o", "-q",
-        ]
-    )
+    """Download a single file from a public Kaggle dataset anonymously."""
+    _download_public_dataset(dataset_ref, dest_dir / filename, filename=filename)
     return _resolve_dataset_file(filename, dest_dir)
+
+
+def _download_public_dataset(
+    dataset_ref: str, target: Path, *, filename: str | None = None,
+) -> Path:
+    owner, slug, *version = dataset_ref.split("/")
+    if not owner or not slug or len(version) > 1 or (
+        version and (not version[0].isdecimal() or int(version[0]) < 1)
+    ):
+        raise ValueError(f"Invalid Kaggle dataset reference: {dataset_ref}")
+    payload: dict[str, str | int] = {"ownerSlug": owner, "datasetSlug": slug}
+    if version:
+        payload["datasetVersionNumber"] = int(version[0])
+    if filename is not None:
+        payload["fileName"] = filename
+    operation = ["kaggle", "datasets", "download", dataset_ref]
+    if filename is not None:
+        operation.extend(["-f", filename])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.download")
+    downloaded = target
+
+    def fetch() -> str:
+        nonlocal downloaded
+        try:
+            with httpx.Client(
+                trust_env=False,
+                follow_redirects=True,
+                headers={"User-Agent": "bfx-lakehouse/0.1"},
+                timeout=httpx.Timeout(60.0, connect=15.0),
+            ) as client, client.stream(
+                "POST", KAGGLE_DOWNLOAD_ENDPOINT, json=payload,
+            ) as response:
+                response.raise_for_status()
+                downloaded = target
+                if filename and response.url.path.endswith(f"/{filename}.zip"):
+                    downloaded = target.with_name(f"{target.name}.zip")
+                with temporary.open("wb") as output:
+                    for block in response.iter_bytes(chunk_size=1024 * 1024):
+                        output.write(block)
+                temporary.replace(downloaded)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            retry_after = exc.response.headers.get("Retry-After", "")
+            raise KaggleCommandError(
+                1, operation, stderr=f"(HTTP {status}) Retry-After: {retry_after}",
+            ) from None
+        except httpx.RequestError:
+            raise KaggleCommandError(
+                1, operation, stderr="temporary failure during public dataset download",
+            ) from None
+        finally:
+            temporary.unlink(missing_ok=True)
+        return ""
+
+    _run_kaggle_operation(operation, fetch, read_only=True, retry_not_found=bool(version))
+    return downloaded
 
 
 def download_checkpoint_file(dataset_ref: str, filename: str, dest_dir: Path) -> Path:
@@ -338,36 +396,11 @@ def verify_remote_dataset_manifest(
         raise RuntimeError(f"Remote dataset manifest lists no partitions: {dataset_ref}")
     with TemporaryDirectory(prefix="payload-", dir=tmp_dir) as tmp:
         root = Path(tmp)
-        try:
-            archive_path = download_dataset_file(dataset_ref, "data.zip", root)
-        except subprocess.CalledProcessError as exc:
-            if _command_http_status(exc) != 404:
-                raise
-            # Older or manually uploaded versions may store files without the directory ZIP.
-            download_dataset_files(dataset_ref, root)
-            actual = {
-                path.relative_to(root).as_posix(): sha256_file(path)
-                for path in (root / "data").rglob("*.vortex")
-            }
-        else:
-            actual: dict[str, str] = {}
-            with zipfile.ZipFile(archive_path) as archive:
-                for member in archive.infolist():
-                    if member.is_dir():
-                        continue
-                    relative = PurePosixPath(member.filename)
-                    if (
-                        relative.is_absolute() or ".." in relative.parts
-                        or "\\" in member.filename or ":" in member.filename
-                    ):
-                        raise ValueError(f"Invalid remote dataset archive path: {member.filename}")
-                    name = relative.as_posix()
-                    if name not in expected:
-                        name = f"data/{name}"
-                    if name not in expected or name in actual:
-                        raise RuntimeError(f"Unexpected or duplicate remote partition: {name}")
-                    with archive.open(member) as data:
-                        actual[name] = hashlib.file_digest(data, "sha256").hexdigest()
+        download_dataset_files(dataset_ref, root)
+        actual = {
+            path.relative_to(root).as_posix(): sha256_file(path)
+            for path in root.rglob("*.vortex")
+        }
         if actual != expected:
             missing = sorted(set(expected) - set(actual))
             mismatched = sorted(name for name in expected.keys() & actual.keys()
@@ -401,29 +434,37 @@ def dataset_exists(dataset_ref: str) -> bool:
 
 
 def download_dataset_files(dataset_ref: str, dest_dir: Path) -> None:
-    """Download and unzip existing Kaggle dataset contents into dest_dir."""
+    """Anonymously download and unzip a public Kaggle dataset into dest_dir."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    _run_cmd([
-        "kaggle", "datasets", "download", dataset_ref, "-p", str(dest_dir), "--unzip", "-o", "-q",
-    ])
+    with TemporaryDirectory(prefix="kaggle-archive-", dir=dest_dir) as tmp:
+        archive_path = _download_public_dataset(dataset_ref, Path(tmp) / "dataset.zip")
+        _extract_dataset_archive(archive_path, dest_dir)
     data_archive = dest_dir / "data.zip"
     if data_archive.is_file():
-        data_root = dest_dir / "data"
-        with zipfile.ZipFile(data_archive) as archive:
-            for member in archive.infolist():
-                relative = PurePosixPath(member.filename)
-                if (
-                    relative.is_absolute() or ".." in relative.parts
-                    or "\\" in member.filename or ":" in member.filename
-                ):
-                    raise ValueError(f"Invalid dataset archive path: {member.filename}")
-                if member.is_dir():
-                    continue
-                target = data_root.joinpath(*relative.parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(member) as source, target.open("wb") as output:
-                    shutil.copyfileobj(source, output)
+        _extract_dataset_archive(data_archive, dest_dir / "data")
         data_archive.unlink()
+
+
+def _extract_dataset_archive(archive_path: Path, dest_dir: Path) -> None:
+    seen: set[str] = set()
+    with zipfile.ZipFile(archive_path) as archive:
+        for member in archive.infolist():
+            relative = PurePosixPath(member.filename)
+            if (
+                relative.is_absolute() or ".." in relative.parts
+                or "\\" in member.filename or ":" in member.filename
+            ):
+                raise ValueError(f"Invalid dataset archive path: {member.filename}")
+            if member.is_dir():
+                continue
+            name = relative.as_posix()
+            if name.casefold() in seen:
+                raise ValueError(f"Duplicate dataset archive file: {name}")
+            seen.add(name.casefold())
+            target = dest_dir.joinpath(*relative.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
 
 
 def publish_dataset_version(

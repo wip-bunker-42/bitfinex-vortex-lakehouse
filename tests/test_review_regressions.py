@@ -158,18 +158,21 @@ def test_candles_without_target_feed_evidence_are_missing_source() -> None:
 
 
 def test_kaggle_download_unpacks_data_archive_for_exact_version(tmp_path, monkeypatch) -> None:
+    from io import BytesIO
     from zipfile import ZipFile
 
     from bfx_lakehouse import kaggle_ops
 
-    def fake_download(command: list[str]) -> str:
-        assert "owner/dataset/7" in command
-        assert "--unzip" in command
-        with ZipFile(tmp_path / "data.zip", "w") as archive:
+    def fake_download(ref, target, *, filename=None):
+        assert ref == "owner/dataset/7" and filename is None
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
             archive.writestr("funding_stats_1h/fUSD/2021.vortex", b"partition")
-        return ""
+        with ZipFile(target, "w") as archive:
+            archive.writestr("data.zip", data.getvalue())
+        return target
 
-    monkeypatch.setattr(kaggle_ops, "_run_cmd", fake_download)
+    monkeypatch.setattr(kaggle_ops, "_download_public_dataset", fake_download, raising=False)
     kaggle_ops.download_dataset_files("owner/dataset/7", tmp_path)
     file = tmp_path / "data/funding_stats_1h/fUSD/2021.vortex"
     assert file.read_bytes() == b"partition"
