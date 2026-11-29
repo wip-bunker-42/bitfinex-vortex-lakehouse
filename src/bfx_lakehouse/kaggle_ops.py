@@ -29,6 +29,7 @@ DEFAULT_DATASET_OWNER = "aqwefijkl"
 DEFAULT_DATASET_SLUG = "bitfinex-spot-margin-funding-vortex"
 DEFAULT_DATASET_TITLE = "Bitfinex Spot, Margin & Funding Vortex (2021+)"
 KAGGLE_DOWNLOAD_ENDPOINT = "https://api.kaggle.com/v1/datasets.DatasetApiService/DownloadDataset"
+PUBLIC_VERSION_VISIBILITY_TIMEOUT = 600
 WORKER_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "kaggle_worker" / "worker_template.py"
 
 
@@ -134,9 +135,12 @@ def _run_cmd(cmd: list[str]) -> str:
 
 def _run_kaggle_operation(
     cmd: list[str], operation: Callable[[], str], *, read_only: bool,
-    retry_not_found: bool = False,
+    wait_for_public_version: bool = False,
 ) -> str:
-    for attempt in range(4):
+    retry_factors = iter((1, 2, 4))
+    visibility_delays = iter((5, 10, 20, 40) + (60,) * 8)
+    visibility_deadline = time.monotonic() + PUBLIC_VERSION_VISIBILITY_TIMEOUT
+    while True:
         try:
             return operation()
         except subprocess.CalledProcessError as exc:
@@ -145,29 +149,34 @@ def _run_kaggle_operation(
             throttled = status == 429 or bool(re.search(
                 r"too many requests|rate limit exceeded|rate limit reached", diagnostic,
             ))
-            retryable = (
-                throttled or status in {408, 500, 502, 503, 504}
-                or (retry_not_found and status == 404)
-            ) or (
+            retryable = throttled or status in {408, 500, 502, 503, 504} or (
                 status is None and any(message in diagnostic for message in (
                     "connection reset", "connection aborted", "read timed out",
                     "temporary failure", "remote end closed", "connection timed out",
                 ))
             )
-            if not read_only or not retryable or attempt == 3:
+            awaiting_visibility = read_only and wait_for_public_version and status in {403, 404}
+            backoff = None
+            if awaiting_visibility:
+                # A version can be ready for its owner before the anonymous endpoint serves it.
+                backoff = next(visibility_delays, None)
+            elif read_only and retryable:
+                factor = next(retry_factors, None)
+                if factor is not None:
+                    backoff = (30 if throttled else 4) * factor
+            if backoff is None:
                 raise KaggleCommandError(exc.returncode, cmd, exc.stdout, exc.stderr) from None
             supplied = re.search(r"retry[- ]after\s*[:=]?\s*(\d+)", diagnostic)
-            backoff = 30 if throttled else (10 if status == 404 else 4)
             wait = int(supplied.group(1)) if supplied else 0
-            delay = max(wait, backoff * 2**attempt)
-            delay += random.uniform(0, 3)
+            delay = max(wait, backoff) + random.uniform(0, 3)
+            if awaiting_visibility and time.monotonic() + delay >= visibility_deadline:
+                raise KaggleCommandError(exc.returncode, cmd, exc.stdout, exc.stderr) from None
             print(
                 f"[warn] Kaggle {cmd[1]} {cmd[2]} temporary failure "
                 f"({status or 'transport'}). Retrying in {delay:.0f}s.",
                 file=sys.stderr, flush=True,
             )
             time.sleep(delay)
-    raise AssertionError("Kaggle command retry loop exhausted")
 
 
 def write_dataset_metadata(
@@ -319,7 +328,7 @@ def _download_public_dataset(
             temporary.unlink(missing_ok=True)
         return ""
 
-    _run_kaggle_operation(operation, fetch, read_only=True, retry_not_found=bool(version))
+    _run_kaggle_operation(operation, fetch, read_only=True, wait_for_public_version=bool(version))
     return downloaded
 
 

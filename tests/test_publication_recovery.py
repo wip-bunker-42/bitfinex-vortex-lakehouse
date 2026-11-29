@@ -37,7 +37,7 @@ def test_exact_version_verification_checks_archive_members_and_bytes(tmp_path, m
         kaggle_ops.verify_remote_dataset_manifest("owner/data/8", manifest, tmp_path)
 
 
-def test_public_kaggle_download_is_anonymous_and_retries_post_publish_404(
+def test_public_kaggle_download_is_anonymous_and_waits_for_new_version(
     tmp_path, monkeypatch,
 ):
     import httpx
@@ -50,8 +50,10 @@ def test_public_kaggle_download_is_anonymous_and_retries_post_publish_404(
         assert "authorization" not in request.headers
         calls.append(request)
         if len(calls) == 1:
-            return httpx.Response(404)
+            return httpx.Response(403, headers={"Retry-After": "12"})
         if len(calls) == 2:
+            return httpx.Response(404)
+        if len(calls) == 3:
             return httpx.Response(302, headers={"Location": "https://files.example/manifest.json"})
         return httpx.Response(200, content=b'{"files":{}}')
 
@@ -68,7 +70,8 @@ def test_public_kaggle_download_is_anonymous_and_retries_post_publish_404(
     monkeypatch.setattr(kaggle_ops.time, "sleep", delays.append)
     monkeypatch.setattr(kaggle_ops, "_run_cmd", unexpected_cli)
     assert kaggle_ops.read_remote_dataset_manifest("owner/data/8", tmp_path) == {"files": {}}
-    assert len(calls) == 3 and len(delays) == 1
+    assert len(calls) == 4 and len(delays) == 2
+    assert delays[0] >= 12
     assert calls[0].url.host == "api.kaggle.com"
     assert json.loads(calls[0].content) == {
         "ownerSlug": "owner", "datasetSlug": "data", "datasetVersionNumber": 8,
