@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "version_label": "sync-2026-12-10",
-  "generated_at_utc": "2026-12-10T16:18:52Z",
-  "target_end_ms": 1796919000000,
-  "collection_end_exclusive_ms": 1796919060000,
+  "version_label": "sync-2026-12-11",
+  "generated_at_utc": "2026-12-11T17:31:02Z",
+  "target_end_ms": 1797009720000,
+  "collection_end_exclusive_ms": 1797009780000,
   "completeness_verified": true,
   "unresolved_overflow_timestamps_ms": [],
   "file_count": 455,
-  "total_bytes": 581248908,
-  "total_rows": 205927097,
+  "total_bytes": 580920244,
+  "total_rows": 206033233,
   "anomalies": {
     "ohlc_clamped": 0,
     "negative_volume": 0,
@@ -83,14 +83,14 @@
       "missing_source_rows": 0
     },
     "data/exchange_heartbeat_1m/2026.vortex": {
-      "sha256": "f054af3c94c8336a74cdfb25c6ea525a8526c2dd969a98f5414afe8e8ffe85fa",
-      "bytes": 153452,
-      "row_count": 494891,
+      "sha256": "5466578c41f766428f4eff5216a7180204a999d60fe6f914eb1ccc043b5d4702",
+      "bytes": 154220,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "total_rows": 494891,
-        "exchange_alive": 494768
+        "total_rows": 496403,
+        "exchange_alive": 496280
       },
       "filled_rows": 0,
       "missing_source_rows": 0
@@ -161,14 +161,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fBTC/2026.vortex": {
-      "sha256": "bb7ad73f4d0d032cbbdbd16ed6fab4eb48a496bde10006969371f343c626f20b",
-      "bytes": 783040,
-      "row_count": 494891,
+      "sha256": "4212ee5a4d0ff174cd9d7d62fea9f58514635ff2e63d6485b8120b885dc5d02c",
+      "bytes": 784464,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -239,14 +239,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fETH/2026.vortex": {
-      "sha256": "0479233749007e80ea8cde3f0a8ceb1bfaeea22e88efe027e0134baf89e9fc98",
-      "bytes": 781360,
-      "row_count": 494891,
+      "sha256": "3e42ce1c83e97e028b7ed3157a8766f61531991b52d70791e61bf5e505e379bc",
+      "bytes": 785176,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -317,14 +317,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fSOL/2026.vortex": {
-      "sha256": "30deacbd6dbbbea5ecc762a0b6be3530f6bc780d18940fb84309d17e74eeb862",
-      "bytes": 531616,
-      "row_count": 494891,
+      "sha256": "f9f162b73d807fe9c6f3415249646055a255c8c3c705d74d9f5b9b6dd88ccfd8",
+      "bytes": 532880,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -395,14 +395,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fUSD/2026.vortex": {
-      "sha256": "3dd038e4b7be7e550fa72101f71c6b9d9a45037daf3c7cf27e232ba2697a0658",
-      "bytes": 3095160,
-      "row_count": 494891,
+      "sha256": "550bb5d0ae8edaa0bca658e5bd6c618885b7f8ffb5ae3bc7eced8fb8df7bd844",
+      "bytes": 3107248,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -473,14 +473,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fUST/2026.vortex": {
-      "sha256": "61e858252cee53b8d0a4d26b76f316e2f3ee404c8bfe2083a6fce4bdcad1d9c8",
-      "bytes": 2399944,
-      "row_count": 494891,
+      "sha256": "a9cad366b73db37b8c512f5cc78cc3dc21d963c55dc5f2c374980bb9c911f6c9",
+      "bytes": 2410120,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -551,14 +551,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fXAUT/2026.vortex": {
-      "sha256": "39ad4e5ed68df18e0518dff3f3415290b29d147f0566beaa4e8da2ec02b95765",
-      "bytes": 173032,
-      "row_count": 494891,
+      "sha256": "779f80e921b1726f6faec9eaf883867a6035734d3abf91201795d00035896deb",
+      "bytes": 172360,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -629,14 +629,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fXMR/2026.vortex": {
-      "sha256": "46c559e955467a25ecbe93185ba5762c56b3d99a5da3ef77e0c041e8f4fb87d4",
-      "bytes": 275880,
-      "row_count": 494891,
+      "sha256": "81a1a46fa5fc87d7a35513479cb8c66c287038ca27f8e6c13ef0e83558c66001",
+      "bytes": 276368,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -707,14 +707,14 @@
       "missing_source_rows": 0
     },
     "data/funding_metrics_1m/fXRP/2026.vortex": {
-      "sha256": "012c751039c48859e88b92ed9d5380d481a9e7d0a1ac30cf70d391bc406d1b5a",
-      "bytes": 570720,
-      "row_count": 494891,
+      "sha256": "5ec7c8380c75bf55d683d03930b5de215e2bff418eb7c8b7b054c8d386a6c8e4",
+      "bytes": 573880,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "funding_status": 494547,
-        "credits_status": 494547
+        "funding_status": 496059,
+        "credits_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -780,13 +780,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fBTC/tBTCUSD/2026.vortex": {
-      "sha256": "9fadcc20fdeea292768fb44d31145b76854638858fd1d7adc62751ec60ec3b8c",
-      "bytes": 455192,
-      "row_count": 494891,
+      "sha256": "50d19a7b50e5bbea64818591a7b9609fad476222389255fe9291ecf735e7de9f",
+      "bytes": 452720,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -852,13 +852,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fBTC/tBTCUST/2026.vortex": {
-      "sha256": "557c28e17041094383a2543121ae70ecb9065acea6ddd78a234408a1555f08c4",
-      "bytes": 411888,
-      "row_count": 494891,
+      "sha256": "425dfe2a10a704e85ac723d4f7240c584f06081502901b1ac4b146e9d1ffc975",
+      "bytes": 407448,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -924,13 +924,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fBTC/tETHBTC/2026.vortex": {
-      "sha256": "96b8239c4ed9698f7c514ed67cd33936bf5e339b656c73e0fe3075b4a29919fd",
-      "bytes": 60272,
-      "row_count": 494891,
+      "sha256": "aadf66d5b480b719363fdf11dfb18d80268e667eb469566727a4eae2c7925fe2",
+      "bytes": 60032,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -996,13 +996,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fBTC/tSOLBTC/2026.vortex": {
-      "sha256": "741d2ba4807141307f637bbb4b20e2197a6c7bbf77eadffc215edbdf74223267",
-      "bytes": 25144,
-      "row_count": 494891,
+      "sha256": "07118b9dd6f70d643d004314b5f599e362b9f3fd6f93b1558023d68e5c817bc8",
+      "bytes": 25168,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 199652
+        "bar_status": 201164
       },
       "filled_rows": 0,
       "missing_source_rows": 295239
@@ -1068,13 +1068,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fETH/tETHBTC/2026.vortex": {
-      "sha256": "5cfc9917d885b314352d8c68df1e3795ee99c3d7884a267ddebbd98feff87234",
-      "bytes": 66032,
-      "row_count": 494891,
+      "sha256": "69f7de0ff1f772f3120eac0e8e7e4dfa27ef005a0c07a6da5efac7f21a00a66b",
+      "bytes": 65944,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1140,13 +1140,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fETH/tETHUSD/2026.vortex": {
-      "sha256": "d8344c40e41fa0920d2e39613e24e5df8af6eca7f267cbee78abfc916ed44fca",
-      "bytes": 222680,
-      "row_count": 494891,
+      "sha256": "30a8a58ffb7c6d4634cc55fbab48a787b3338d92032443a5db40dac060e7f5cf",
+      "bytes": 223224,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1212,13 +1212,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fETH/tETHUST/2026.vortex": {
-      "sha256": "6fff10852e7f8ab31c5ead26c4319c577c31e4dff048c143682afe14ba246d78",
-      "bytes": 145520,
-      "row_count": 494891,
+      "sha256": "b9b3ec260f957c98ebeb9f67e530510e2194ead0ae71a3b6467f85bb9e1874e8",
+      "bytes": 145976,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1284,16 +1284,16 @@
       "missing_source_rows": 24225
     },
     "data/funding_pair_credits_1m/fSOL/tSOLBTC/2026.vortex": {
-      "sha256": "0e5d949af9273d714723fbd25faf606b7b442c849268c015e1c1dc500665aded",
-      "bytes": 48448,
-      "row_count": 494891,
+      "sha256": "a9765d12f56e278edfb43de1933eccfe920c7ec555b0ab364a405f70e7c5f16c",
+      "bytes": 49552,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 339571
+        "bar_status": 339703
       },
       "filled_rows": 0,
-      "missing_source_rows": 155320
+      "missing_source_rows": 156700
     },
     "data/funding_pair_credits_1m/fSOL/tSOLUST/2021.vortex": {
       "sha256": "595268671b1938d29fe7c97b04baa05747e13d4b96e2b6cc0b0cfd59f0eb499b",
@@ -1356,13 +1356,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fSOL/tSOLUST/2026.vortex": {
-      "sha256": "c2bb70d1fadf762669cf4fe9a61f276a987028843eaa516e3aa6f6f425b47a57",
-      "bytes": 156064,
-      "row_count": 494891,
+      "sha256": "ce20ba4acf1ef4636326e162a6fba20dd972654f1bad13968c85c8f9ab12ad03",
+      "bytes": 156656,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1428,13 +1428,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUSD/tBTCUSD/2026.vortex": {
-      "sha256": "428defc7c0f6c9f5282963bbe80b0b696fe65ff23d3c37667a2ab4e7d9b7024a",
-      "bytes": 427232,
-      "row_count": 494891,
+      "sha256": "7f7934e611cce202b93545a5d9558f90928fde18b6cf84e571b1157cb7999e39",
+      "bytes": 428336,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1500,13 +1500,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUSD/tETHUSD/2026.vortex": {
-      "sha256": "e4a4ce61b5c0d23a6dc8f4338a5cd338ae4a8be196e5e126746c34745f79f105",
-      "bytes": 337992,
-      "row_count": 494891,
+      "sha256": "c5f1d30482e2714b4e0fe0e0ff2c18a45d0db2eb1a8861158070bd408c9e21da",
+      "bytes": 338968,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1572,13 +1572,13 @@
       "missing_source_rows": 24264
     },
     "data/funding_pair_credits_1m/fUSD/tUSTUSD/2026.vortex": {
-      "sha256": "d713e0fa402ca07348f6e8c787d8b5161f1695d8fb33b62f2045bf1d846c4941",
-      "bytes": 281552,
-      "row_count": 494891,
+      "sha256": "e3804715b0d412e40d40b8b2a3b1a585919f3dfce07614ebd8393039871d3c2d",
+      "bytes": 282552,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 475315
+        "bar_status": 476827
       },
       "filled_rows": 0,
       "missing_source_rows": 19576
@@ -1644,13 +1644,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUSD/tXRPUSD/2026.vortex": {
-      "sha256": "8e2a12a350996ac84a323bf6dbcf978cbc2ff9080abd801de65b840b924f2b42",
-      "bytes": 351056,
-      "row_count": 494891,
+      "sha256": "046e9f35638e9977758f4cc1158a3903fcc800bd9d5117b61b8f2d30eb627577",
+      "bytes": 351688,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1716,13 +1716,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUST/tBTCUST/2026.vortex": {
-      "sha256": "9513cdaeaa40851e964faee000e2e9459e3ce5c306cbde33b6791664455987c5",
-      "bytes": 405880,
-      "row_count": 494891,
+      "sha256": "d84eae222f8d5d734b5f87e9fddbc55be37b39b3f9bcd6e9c1c16d5f3eef0721",
+      "bytes": 407232,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1788,13 +1788,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUST/tETHUST/2026.vortex": {
-      "sha256": "59efb21fd6ee0868244e3835748466974432766df55ab95ce6c079b34a2a8d72",
-      "bytes": 249720,
-      "row_count": 494891,
+      "sha256": "e719415260587ba6e1e56c99fa190a1dcc37086ec41adba133d82e18bbca53a3",
+      "bytes": 250472,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1860,13 +1860,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUST/tSOLUST/2026.vortex": {
-      "sha256": "bcfb3c8c717ecd47ae25e1ca78ecb21e63be0cba80b0d59b12cb89856564fb36",
-      "bytes": 171168,
-      "row_count": 494891,
+      "sha256": "d2bf84fd6c392693224e8c7153283f63dc90f3a841b929d75ca41f9e2c2496af",
+      "bytes": 171816,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -1932,13 +1932,13 @@
       "missing_source_rows": 28
     },
     "data/funding_pair_credits_1m/fUST/tUSTUSD/2026.vortex": {
-      "sha256": "79fbb4b9ff47f75bfd56885801888bfb8b0777161c8038149f84bcad5cb730fe",
-      "bytes": 200584,
-      "row_count": 494891,
+      "sha256": "49e895f3e1f4dc3a37afdd68361f67f65aec4e7da44f627573db7c65b49cf5e5",
+      "bytes": 197256,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -2004,13 +2004,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUST/tXAUT_UST/2026.vortex": {
-      "sha256": "d839dbbc1606810487945083003e88970d0d30abc2d945b851caf89a39e11444",
-      "bytes": 111992,
-      "row_count": 494891,
+      "sha256": "74923c2d1dd9d5a7cf87a14ed6731770af03f1cfb0855382bf2abe499e6a974e",
+      "bytes": 112168,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -2064,13 +2064,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fUST/tXMRUST/2026.vortex": {
-      "sha256": "a4b89d46f295a54e7da11c13f925149a06ac9e24e87c0f936ef807b07219470f",
-      "bytes": 49728,
-      "row_count": 494891,
+      "sha256": "47c96a7de9c88a3e1529d5cd43dbeabf4f86c26e466331bba245c1926f6b4283",
+      "bytes": 49968,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -2136,13 +2136,13 @@
       "missing_source_rows": 33616
     },
     "data/funding_pair_credits_1m/fXAUT/tXAUT_UST/2026.vortex": {
-      "sha256": "1f32385ad87b2866940db4ca66fcc62de2511ec6ecec1c4665bb459f209c98c4",
-      "bytes": 23192,
-      "row_count": 494891,
+      "sha256": "5bc37d0e0b1ec605a122665eade524dcc0ac48ee9abb07b7a176af8b4120acc6",
+      "bytes": 23088,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -2196,13 +2196,13 @@
       "missing_source_rows": 67663
     },
     "data/funding_pair_credits_1m/fXMR/tXMRUST/2026.vortex": {
-      "sha256": "fa5376dc2427f3c896e423cd91ff1807132068d55563dc76cbeaa612df5f03dd",
-      "bytes": 28288,
-      "row_count": 494891,
+      "sha256": "3e382d7baaf6460277db7fd368d318d6d702671f91bdff75e343924bd56dbcc7",
+      "bytes": 28456,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 340718
+        "bar_status": 342230
       },
       "filled_rows": 0,
       "missing_source_rows": 154173
@@ -2268,13 +2268,13 @@
       "missing_source_rows": 0
     },
     "data/funding_pair_credits_1m/fXRP/tXRPUSD/2026.vortex": {
-      "sha256": "9757b70851b406c95300c5432382d5223a751166d3268f4f10a68dac088eb303",
-      "bytes": 140792,
-      "row_count": 494891,
+      "sha256": "9666bb2899ef7ae9932e3819a1f931e6617ae4985c71b6c5db520afabe493919",
+      "bytes": 141048,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 494546
+        "bar_status": 496058
       },
       "filled_rows": 0,
       "missing_source_rows": 345
@@ -2316,15 +2316,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fBTC/a120_p2_p120/2026.vortex": {
-      "sha256": "8c0e9faaf4911e02b0bbded19b3647bd755ec445aaf5c459465b20e25bac7375",
-      "bytes": 280896,
-      "row_count": 494891,
+      "sha256": "cc29f5d2934e8832b9c49d95f7f6cbb5c7d69ec40c98c77eef72c1d7a002067c",
+      "bytes": 281296,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 23498
+        "bar_status": 23570
       },
-      "filled_rows": 471169,
+      "filled_rows": 472609,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fBTC/a30_p2_p30/2021.vortex": {
@@ -2388,15 +2388,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fBTC/a30_p2_p30/2026.vortex": {
-      "sha256": "cc5bd539aa83e2d86602fd1c3ba67e3023e2a4233224e53ea98e152a7ab29211",
-      "bytes": 275792,
-      "row_count": 494891,
+      "sha256": "998702f8c7626c284908525d44407a8585d2264d119ccda31a8aa97d4486ea40",
+      "bytes": 275960,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 22924
+        "bar_status": 22996
       },
-      "filled_rows": 471743,
+      "filled_rows": 473183,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fETH/a120_p2_p120/2023.vortex": {
@@ -2436,15 +2436,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fETH/a120_p2_p120/2026.vortex": {
-      "sha256": "23f9d3b6d757a6c0212246e909e8aedf598a81ac5b17bad9339a0c5afb1b7f20",
-      "bytes": 416456,
-      "row_count": 494891,
+      "sha256": "20631e3d10ac4109497cd32cededd178c436ce03a96ec1d8443cb34bbd319832",
+      "bytes": 422264,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 23047
+        "bar_status": 23161
       },
-      "filled_rows": 471620,
+      "filled_rows": 473018,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fETH/a30_p2_p30/2021.vortex": {
@@ -2508,15 +2508,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fETH/a30_p2_p30/2026.vortex": {
-      "sha256": "ad04d4ab01d9fff12cd5f59a4a58124259f79d56f90568d95399a7982d400a2b",
-      "bytes": 415096,
-      "row_count": 494891,
+      "sha256": "bab8608b9b4049ac48d4eeeeac84bd8239620d60abdd128c3395ca04644529df",
+      "bytes": 417744,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 22690
+        "bar_status": 22804
       },
-      "filled_rows": 471977,
+      "filled_rows": 473375,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fSOL/a120_p2_p120/2023.vortex": {
@@ -2556,15 +2556,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fSOL/a120_p2_p120/2026.vortex": {
-      "sha256": "d92baaf6a2cffbcdf881c2b2b9443f21c929f5761dbe05d62a4639ca72f5a009",
-      "bytes": 287712,
-      "row_count": 494891,
+      "sha256": "da127dce930b7033fea6c612b2258e80aa91e8030d420a8783ed995c0858a985",
+      "bytes": 288496,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 16755
+        "bar_status": 16806
       },
-      "filled_rows": 477912,
+      "filled_rows": 479373,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fSOL/a30_p2_p30/2021.vortex": {
@@ -2628,15 +2628,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fSOL/a30_p2_p30/2026.vortex": {
-      "sha256": "0106063d19803378410e5edc87ad7d6e0496deff5e250d1636688961bd69e656",
-      "bytes": 284192,
-      "row_count": 494891,
+      "sha256": "6c7a429176d35b6ce210944ca9035a76c67b7fc038e3414c367e511077b2a3e0",
+      "bytes": 285040,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 16535
+        "bar_status": 16586
       },
-      "filled_rows": 478132,
+      "filled_rows": 479593,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fUSD/a120_p2_p120/2023.vortex": {
@@ -2676,15 +2676,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fUSD/a120_p2_p120/2026.vortex": {
-      "sha256": "5996166b431d5de2642f11fc0bc070421e007296bd567c4314d72e881d734f5c",
-      "bytes": 3419720,
-      "row_count": 494891,
+      "sha256": "5be550ef07d5fa79d7ce0ecb1ba9283d23fae1383e7530021c8672b896b7fd9f",
+      "bytes": 3374384,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 233894
+        "bar_status": 235002
       },
-      "filled_rows": 260867,
+      "filled_rows": 261271,
       "missing_source_rows": 130
     },
     "data/funding_rates_1m/fUSD/a30_p2_p30/2021.vortex": {
@@ -2748,15 +2748,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fUSD/a30_p2_p30/2026.vortex": {
-      "sha256": "b3bdf65592f019a300dfeefe888c3ed8aeef8837dc843870046086cb8b90c4ab",
-      "bytes": 3232232,
-      "row_count": 494891,
+      "sha256": "06dae3122c23cf3f7438afbb755c3a218a9b431feabbe05187175c3fc6b512d2",
+      "bytes": 2898944,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 190784
+        "bar_status": 191888
       },
-      "filled_rows": 303977,
+      "filled_rows": 304385,
       "missing_source_rows": 130
     },
     "data/funding_rates_1m/fUST/a120_p2_p120/2023.vortex": {
@@ -2796,15 +2796,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fUST/a120_p2_p120/2026.vortex": {
-      "sha256": "3d903ec319f496dd26b0aaafe48281978853208b8f56c9814e7670a37b0543b7",
-      "bytes": 2368640,
-      "row_count": 494891,
+      "sha256": "45c6ca9ca0c005bb7fae0aca6596d4571f367d3a4ca6a4c3a7bbdfb1130f8e66",
+      "bytes": 2375728,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 145360
+        "bar_status": 145735
       },
-      "filled_rows": 349307,
+      "filled_rows": 350444,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fUST/a30_p2_p30/2021.vortex": {
@@ -2868,15 +2868,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fUST/a30_p2_p30/2026.vortex": {
-      "sha256": "a8c3dea7f3eaa8c30ac55cb58504b4792874cb944238e950b5a0fb439ab64688",
-      "bytes": 1981936,
-      "row_count": 494891,
+      "sha256": "42318c5069f1939c1344dc1ff4a0826abc0b3e11eb87b6c1e79f4e8fbd4597cf",
+      "bytes": 1988568,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 113843
+        "bar_status": 114214
       },
-      "filled_rows": 380824,
+      "filled_rows": 381965,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fXAUT/a120_p2_p120/2023.vortex": {
@@ -2916,15 +2916,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fXAUT/a120_p2_p120/2026.vortex": {
-      "sha256": "5246fc9d614292c5f8e3ca454d2e3b502bba419a34906a10a09925e6ec9efd03",
-      "bytes": 156736,
-      "row_count": 494891,
+      "sha256": "f70df084459493d18c48c767068a1bbea9e51cecf70d3e824d007eb4b6a692dd",
+      "bytes": 157720,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 5569
+        "bar_status": 5590
       },
-      "filled_rows": 489098,
+      "filled_rows": 490589,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fXAUT/a30_p2_p30/2021.vortex": {
@@ -2988,15 +2988,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fXAUT/a30_p2_p30/2026.vortex": {
-      "sha256": "4040396e95d718b7d684b6e059cecf56c45aed5c269c2b243591d0a987d1735d",
-      "bytes": 142536,
-      "row_count": 494891,
+      "sha256": "b1213dcc9a5f8cceebc3a17c603cd7cf926f2829a30e41d9234b37a38abfa0e7",
+      "bytes": 142760,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 4125
+        "bar_status": 4146
       },
-      "filled_rows": 490542,
+      "filled_rows": 492033,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fXMR/a120_p2_p120/2023.vortex": {
@@ -3036,15 +3036,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fXMR/a120_p2_p120/2026.vortex": {
-      "sha256": "26b0343b9aa3d09aa0da780c309e9ee2869218f06fc3a9c3a5b61c5cd17f8624",
-      "bytes": 1223968,
-      "row_count": 494891,
+      "sha256": "677e7096a5fa60085aac58d46ac5ab43bdbd6b383a973cdec03bfff6b9d50f14",
+      "bytes": 1224448,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 5886
+        "bar_status": 5913
       },
-      "filled_rows": 488621,
+      "filled_rows": 490106,
       "missing_source_rows": 384
     },
     "data/funding_rates_1m/fXMR/a30_p2_p30/2021.vortex": {
@@ -3108,15 +3108,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fXMR/a30_p2_p30/2026.vortex": {
-      "sha256": "57293485a4e0cfcbd9eb83a6f6b1941ee610098814c50821c7f0f5bb408a709b",
-      "bytes": 596976,
-      "row_count": 494891,
+      "sha256": "f4edbaee8529909bfa3efdc202d39d9d63df2313f20c93081d3ef7aef87535ff",
+      "bytes": 597392,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 5507
+        "bar_status": 5534
       },
-      "filled_rows": 489000,
+      "filled_rows": 490485,
       "missing_source_rows": 384
     },
     "data/funding_rates_1m/fXRP/a120_p2_p120/2023.vortex": {
@@ -3156,15 +3156,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fXRP/a120_p2_p120/2026.vortex": {
-      "sha256": "5c9153492c272add51add6eb2188fda24b9de00c258d96d8ebd9ed04a6c137db",
-      "bytes": 355312,
-      "row_count": 494891,
+      "sha256": "270eb0f19629c4506d8507cd2b793a11e18d44747176a8715a0103d262fe2395",
+      "bytes": 270104,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 15441
+        "bar_status": 15474
       },
-      "filled_rows": 479226,
+      "filled_rows": 480705,
       "missing_source_rows": 224
     },
     "data/funding_rates_1m/fXRP/a30_p2_p30/2021.vortex": {
@@ -3228,15 +3228,15 @@
       "missing_source_rows": 0
     },
     "data/funding_rates_1m/fXRP/a30_p2_p30/2026.vortex": {
-      "sha256": "de7cf5eadeafc1e7184aa5d00184f277ef2097339afc321b3e036f9ff6694d3d",
-      "bytes": 354168,
-      "row_count": 494891,
+      "sha256": "cae7da9882a5a9bbe14a30bb4e3085eca73b9d04a6973ca48501e6183197e32c",
+      "bytes": 269192,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 15315
+        "bar_status": 15348
       },
-      "filled_rows": 479352,
+      "filled_rows": 480831,
       "missing_source_rows": 224
     },
     "data/funding_stats_1h/fBTC/2021.vortex": {
@@ -3300,13 +3300,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fBTC/2026.vortex": {
-      "sha256": "56593a30dfde0e29200bdf57cf3031d523e06b48932f680fd2294dc518ae9adb",
-      "bytes": 124748,
-      "row_count": 8249,
+      "sha256": "011d6ddc83a987602f27c124137a4fb036d1f0bc6001eb1ce2623ab6b53f8adf",
+      "bytes": 124724,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3372,13 +3372,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fETH/2026.vortex": {
-      "sha256": "fd3c9b530787c8a2babf6291e0e99a5d46010b4a3c9990bf6d0c65d5ce0ed4a4",
-      "bytes": 139132,
-      "row_count": 8249,
+      "sha256": "ba46eadee515f7903806ca1734a10a7eae393fa40eb2fc52b8b4bfa9885e6ce5",
+      "bytes": 146580,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3444,13 +3444,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fSOL/2026.vortex": {
-      "sha256": "65bb5d3187b034b383b55b4bdb2be82bdfe34d724a6512c15bea8c2e69383c25",
-      "bytes": 145732,
-      "row_count": 8249,
+      "sha256": "0c259437cf412287e782a906ad5d6508d2ecd4a41fa5e04ef482da21dc993aea",
+      "bytes": 146100,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3516,13 +3516,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fUSD/2026.vortex": {
-      "sha256": "ec1ad780a86dc7e4c6dcf8ce57c7a8201a14f0ea0e972d1af02ceb52d72933b2",
-      "bytes": 167700,
-      "row_count": 8249,
+      "sha256": "e90fe2fbf9818294b0b08e50e1cba75809ac6d0810575d994a52b1b4e1909d20",
+      "bytes": 168204,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3588,13 +3588,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fUST/2026.vortex": {
-      "sha256": "b57164e522f1d3fe62b78614bed3e020b4fdef1d57684fa25f64c588c838c002",
-      "bytes": 174148,
-      "row_count": 8249,
+      "sha256": "609edf14429183fbdb42f787a1f77e8c65aec3be80dee0539a82f920a82f5cc3",
+      "bytes": 174620,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3660,13 +3660,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fXAUT/2026.vortex": {
-      "sha256": "8e745d77982732c021a568aebc0c9a666544368062e3bea3d6b15bbaa4f37268",
-      "bytes": 88812,
-      "row_count": 8249,
+      "sha256": "cf603834aba872ff140ec2d941c425d380aa42d231f894d6c996e3e53d0b9af2",
+      "bytes": 89044,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3732,13 +3732,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fXMR/2026.vortex": {
-      "sha256": "9e993534c0e6f5dcded0d2a7eedab67cb399d5890c7183014767aec13054023a",
-      "bytes": 133484,
-      "row_count": 8249,
+      "sha256": "1aad2bffad091c7ba8f937010e616e0c8ac6bed2cb288cde2899dcd8860c2488",
+      "bytes": 133764,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3804,13 +3804,13 @@
       "missing_source_rows": 0
     },
     "data/funding_stats_1h/fXRP/2026.vortex": {
-      "sha256": "d6aba1dfa3eb918aca9e036fa37504afdd2fc6002ad5f60d7d42128ba345f365",
-      "bytes": 146772,
-      "row_count": 8249,
+      "sha256": "f6b2773bae34fb635992937560bed5bb653cec02468705f31439478c4f79d5a1",
+      "bytes": 147172,
+      "row_count": 8274,
       "min_ts_ms": 1767225900000,
-      "max_ts_ms": 1796918700000,
+      "max_ts_ms": 1797008700000,
       "observed_counts": {
-        "row_status": 8246
+        "row_status": 8271
       },
       "filled_rows": 0,
       "missing_source_rows": 3
@@ -3876,13 +3876,13 @@
       "missing_source_rows": 0
     },
     "data/liquidations/2026.vortex": {
-      "sha256": "2091f6cd4daeebc742a7534eff22565fb61fa89262f7b5b1d888324202aff38f",
-      "bytes": 1867580,
-      "row_count": 196227,
+      "sha256": "c64e31ab7f2aa5d607a91ccd8840d8b03d7603b0e48f16ef98c9a5f050324936",
+      "bytes": 1717444,
+      "row_count": 196323,
       "min_ts_ms": 1767228935458,
-      "max_ts_ms": 1796918570144,
+      "max_ts_ms": 1797007786848,
       "observed_counts": {
-        "total_rows": 196227
+        "total_rows": 196323
       },
       "filled_rows": 0,
       "missing_source_rows": 0
@@ -3948,13 +3948,13 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tBTCUSD/2026.vortex": {
-      "sha256": "73151423a5d41f9a39bf72854a780b0023666dd25886cf12d313ccd30c6ddb26",
-      "bytes": 3588944,
-      "row_count": 494891,
+      "sha256": "8090015bfd24e82d3e6c6092f10bd91a83d248c02856b66278239bb7dbb87ce0",
+      "bytes": 3620120,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 490386
+        "bar_status": 491898
       },
       "filled_rows": 4033,
       "missing_source_rows": 472
@@ -4020,15 +4020,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tBTCUST/2026.vortex": {
-      "sha256": "61b1986ab602fa09caced00cd595d477718b1e59c7aeda8ee8e894909de06a89",
-      "bytes": 3574888,
-      "row_count": 494891,
+      "sha256": "01672b0972055ffbefe41bd1190770dd4eadfcf69c606f03cee1e55f47983922",
+      "bytes": 3585864,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 484751
+        "bar_status": 486243
       },
-      "filled_rows": 9649,
+      "filled_rows": 9669,
       "missing_source_rows": 491
     },
     "data/ohlcv_1m/tETHBTC/2021.vortex": {
@@ -4092,15 +4092,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tETHBTC/2026.vortex": {
-      "sha256": "fbba6290fd995a871bc232d0f4961b31ae65f08a3357c716cfdec87b5ca8da3d",
-      "bytes": 2559136,
-      "row_count": 494891,
+      "sha256": "75d2c4be62cfb119c2cbd44bf3715a456ed71fa4c6b4b961277388c05276d4f2",
+      "bytes": 2565192,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 315851
+        "bar_status": 316837
       },
-      "filled_rows": 178519,
+      "filled_rows": 179045,
       "missing_source_rows": 521
     },
     "data/ohlcv_1m/tETHUSD/2021.vortex": {
@@ -4164,15 +4164,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tETHUSD/2026.vortex": {
-      "sha256": "66a3fd809d674d44b62bc23534de4d6589d521bfb9b756f8f2fe497e39f7eec9",
-      "bytes": 3349520,
-      "row_count": 494891,
+      "sha256": "4c3d0583c7cca7413cbfb4f2b88503519bf10fa100878402f7e6f012a09bf576",
+      "bytes": 3359888,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 488671
+        "bar_status": 490166
       },
-      "filled_rows": 5708,
+      "filled_rows": 5725,
       "missing_source_rows": 512
     },
     "data/ohlcv_1m/tETHUST/2021.vortex": {
@@ -4236,15 +4236,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tETHUST/2026.vortex": {
-      "sha256": "4956aaa0abd2fd50503e36dc3a80214022a33b57f78e18abc4ba8a19576c24d3",
-      "bytes": 3166600,
-      "row_count": 494891,
+      "sha256": "a2ab966d6ddba020f962a415a715bddb4606b2a439c616ece5a3b913776c85ab",
+      "bytes": 3176280,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 411441
+        "bar_status": 412773
       },
-      "filled_rows": 82940,
+      "filled_rows": 83120,
       "missing_source_rows": 510
     },
     "data/ohlcv_1m/tSOLBTC/2021.vortex": {
@@ -4308,15 +4308,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tSOLBTC/2026.vortex": {
-      "sha256": "cf31a84ab38a2af8324f30e4ad7970debe56ccd281b6c5a58f11fc4d5683c49f",
-      "bytes": 1444664,
-      "row_count": 494891,
+      "sha256": "1528d41e8e3742da1ba7382672476e40f1f22c65c19d96ba117502c661d491d0",
+      "bytes": 1449200,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 131742
+        "bar_status": 132964
       },
-      "filled_rows": 362290,
+      "filled_rows": 362580,
       "missing_source_rows": 859
     },
     "data/ohlcv_1m/tSOLUST/2021.vortex": {
@@ -4380,15 +4380,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tSOLUST/2026.vortex": {
-      "sha256": "689a1ce85207f8976c4e548c74eb226cdd513e94c9decb16eb216d071acdbd33",
-      "bytes": 3889808,
-      "row_count": 494891,
+      "sha256": "f0f62af6cacfb7898321040386b411acd79e7fb5f7d7efb13cfbcd5056aac1bc",
+      "bytes": 3904680,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 465313
+        "bar_status": 466756
       },
-      "filled_rows": 28719,
+      "filled_rows": 28788,
       "missing_source_rows": 859
     },
     "data/ohlcv_1m/tUDCUST/2021.vortex": {
@@ -4452,15 +4452,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tUDCUST/2026.vortex": {
-      "sha256": "02564f1cbe0df3c2317975002850e7983dc4dbce1b19cb9ccf3f61bac183787b",
-      "bytes": 1202408,
-      "row_count": 494891,
+      "sha256": "da912c9e19f001b10363a1c9c64fad7632c640f3347cbb85750a5b0091efbdb4",
+      "bytes": 1206192,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 115977
+        "bar_status": 116483
       },
-      "filled_rows": 378055,
+      "filled_rows": 379061,
       "missing_source_rows": 859
     },
     "data/ohlcv_1m/tUSTUSD/2021.vortex": {
@@ -4524,15 +4524,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tUSTUSD/2026.vortex": {
-      "sha256": "e6ef79e950d97cc548683249ecfc33794d8ca08333d10860643d48888988e513",
-      "bytes": 3927480,
-      "row_count": 494891,
+      "sha256": "3c1a080e7f57c192695599e774178d7027c9625eec8d5fc4f5e080858676d6c1",
+      "bytes": 3911992,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 450309
+        "bar_status": 451605
       },
-      "filled_rows": 44087,
+      "filled_rows": 44303,
       "missing_source_rows": 495
     },
     "data/ohlcv_1m/tXAUT_UST/2021.vortex": {
@@ -4596,15 +4596,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tXAUT_UST/2026.vortex": {
-      "sha256": "d8649295cad3b4670d406b86c6e2215681f2f4437bcb46cffae402090e6a3fe2",
-      "bytes": 2168408,
-      "row_count": 494891,
+      "sha256": "1b0f0604fe584dfdeb20a93d641c3d59ef8eaa164fbda0af9e9357fd7aa46230",
+      "bytes": 2175824,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 238295
+        "bar_status": 239184
       },
-      "filled_rows": 256002,
+      "filled_rows": 256625,
       "missing_source_rows": 594
     },
     "data/ohlcv_1m/tXMRUST/2021.vortex": {
@@ -4668,15 +4668,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tXMRUST/2026.vortex": {
-      "sha256": "59422c31c5036f978f866bffac5b6d5672b5b93e80893712871eeaf42912911c",
-      "bytes": 2750192,
-      "row_count": 494891,
+      "sha256": "1974dbbfa184fbc225d3d939645f277a9378b935307f293f469f4d2e7db8f301",
+      "bytes": 2759592,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 281984
+        "bar_status": 283061
       },
-      "filled_rows": 212048,
+      "filled_rows": 212483,
       "missing_source_rows": 859
     },
     "data/ohlcv_1m/tXRPUSD/2021.vortex": {
@@ -4740,15 +4740,15 @@
       "missing_source_rows": 0
     },
     "data/ohlcv_1m/tXRPUSD/2026.vortex": {
-      "sha256": "aae58660c77c3602ebaa4b6bab0f5c6cea2740f01495215729330cbb6ba60a57",
-      "bytes": 4171328,
-      "row_count": 494891,
+      "sha256": "cceceada2ca03fd328a5a74163137c0fc205784d3522e7f771de56dd2490be2f",
+      "bytes": 4161360,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "bar_status": 479428
+        "bar_status": 480144
       },
-      "filled_rows": 14604,
+      "filled_rows": 15400,
       "missing_source_rows": 859
     },
     "data/positions_1m/tBTCUSD/2021.vortex": {
@@ -4817,14 +4817,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tBTCUSD/2026.vortex": {
-      "sha256": "20e4431bdb7db94eaf1effdad82934fe94fa3163c918ae988e5addd667840e92",
-      "bytes": 4486940,
-      "row_count": 494891,
+      "sha256": "48067ee20ff1b6de6eaaa5e8433acceaf7879329f0dd4157c9558b825602fb75",
+      "bytes": 4502764,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -4895,14 +4895,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tBTCUST/2026.vortex": {
-      "sha256": "4c9128f3ab0a93d985e7db37783e9228ebeec97178bfa7ff10011fbf88954ca2",
-      "bytes": 3161876,
-      "row_count": 494891,
+      "sha256": "e702045c3f4fd0e8952d4cff8550eb5896856e40e7d6d3c404fc33204d9e6e80",
+      "bytes": 3168516,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -4973,14 +4973,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tETHBTC/2026.vortex": {
-      "sha256": "db7ec0120a3d7705fdc191f9eb0d711cc9cc2767fc448157e14147cb9fe9db3e",
-      "bytes": 1323812,
-      "row_count": 494891,
+      "sha256": "8ac2371a9f3c9d792065344fd4fd932e1e0e5ec26817b739214c6341cb5a3420",
+      "bytes": 1328196,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5051,14 +5051,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tETHUSD/2026.vortex": {
-      "sha256": "20d2720f4cf7ae232dc90f82b2e68d42220e4ec2dccdd7999f94049729c647f3",
-      "bytes": 4388892,
-      "row_count": 494891,
+      "sha256": "178a9078b230f95dd428fbaa5b8cd2213e0a98e3baeed2f828497ff0a67a0b17",
+      "bytes": 4401956,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5129,14 +5129,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tETHUST/2026.vortex": {
-      "sha256": "3f58d8b837bc6a777182813dfb3b7c8bd171b857728f193965334ad0f6ab5212",
-      "bytes": 1862804,
-      "row_count": 494891,
+      "sha256": "ed90eb8e5313effeea308b31d958d3804ec3f82f6737f53a584e8dbe463e23da",
+      "bytes": 1871852,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5207,14 +5207,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tSOLBTC/2026.vortex": {
-      "sha256": "2c21514de7616b8490e51465fcb10a7d1a75711b3c701710995a9c4ea4b5a8e1",
-      "bytes": 298260,
-      "row_count": 494891,
+      "sha256": "b2175c8c9c9055c9021c803f07b24420692ea2f50cb76782c6496b59626fb4b5",
+      "bytes": 298276,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5285,14 +5285,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tSOLUST/2026.vortex": {
-      "sha256": "c01af6cccc42ed9c699fbf59807a54d076cd263e370f505780f62919dba8ece9",
-      "bytes": 2885628,
-      "row_count": 494891,
+      "sha256": "577153d55418bb00261493a8227e092e16c0f786cc599146867d31fe8cf138e1",
+      "bytes": 2895468,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5363,14 +5363,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tUSTUSD/2026.vortex": {
-      "sha256": "7e3c1a981bd8ea86bef7aed12c5050eb54ac4e7cc1f956727f2b88a37c6b7a59",
-      "bytes": 4092052,
-      "row_count": 494891,
+      "sha256": "c68b8e20cf21ada7e5b3359522d5ff5fa875eab146978eaf3eaf10ced2be21d1",
+      "bytes": 4104020,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5441,14 +5441,14 @@
       "missing_source_rows": 13537
     },
     "data/positions_1m/tXAUT_UST/2026.vortex": {
-      "sha256": "3beb0c7edb0f036844283621ecc48e04a16afa545373396c3565f2ac6cd96351",
-      "bytes": 570884,
-      "row_count": 494891,
+      "sha256": "add14c8e4a10d95128580df17bb5da5438a070fd6093f237d1279f1f05a04b43",
+      "bytes": 704724,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5506,14 +5506,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tXMRUST/2026.vortex": {
-      "sha256": "e0570d2f89e5bd75242943234ab888efec74f5cefff4767a669c285210d36510",
-      "bytes": 477932,
-      "row_count": 494891,
+      "sha256": "bf2e9fce725f9e18760bfdfd28cd47a57e96bddcc401ffe43bdec508c252cbf7",
+      "bytes": 487156,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
@@ -5584,14 +5584,14 @@
       "missing_source_rows": 0
     },
     "data/positions_1m/tXRPUSD/2026.vortex": {
-      "sha256": "b1e0f4b3a81a9ad87fb8f132fd38b5f15ccd20e2c133c159f6e12a239379c1da",
-      "bytes": 4327716,
-      "row_count": 494891,
+      "sha256": "2ef050a55f005b6bf02e05aaafba4e18531fe56d34869e216efd8d77c0b36ddf",
+      "bytes": 4333316,
+      "row_count": 496403,
       "min_ts_ms": 1767225600000,
-      "max_ts_ms": 1796919000000,
+      "max_ts_ms": 1797009720000,
       "observed_counts": {
-        "long_status": 494547,
-        "short_status": 494547
+        "long_status": 496059,
+        "short_status": 496059
       },
       "filled_rows": 0,
       "missing_source_rows": 688
